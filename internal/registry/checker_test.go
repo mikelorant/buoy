@@ -760,3 +760,148 @@ func TestNewCheckerDefaultsToOCIFetcher(t *testing.T) {
 		t.Errorf("NewChecker(nil).fetcher = %T, want OCIFetcher", NewChecker(nil).fetcher)
 	}
 }
+
+func TestCheckAllSkipExistingLocalTag(t *testing.T) {
+	const repo = "index.docker.io/library/debian"
+
+	t.Run("skips semver upgrade when target tag exists locally and digest matches", func(t *testing.T) {
+		fetcher := &fakeFetcher{
+			tags: map[string][]string{repo: {"12", "13"}},
+			digests: map[string]string{
+				repo + ":12": digestOld,
+				repo + ":13": digestNew,
+			},
+		}
+		inputs := []ImageInput{
+			{Reference: "debian:12", RepoDigests: []string{"debian@" + digestOld}},
+			{Reference: "debian:13", RepoDigests: []string{"debian@" + digestNew}},
+		}
+
+		results := NewChecker(fetcher).CheckAll(context.Background(), inputs, 2, nil)
+		if len(results) != 2 {
+			t.Fatalf("got %d results, want 2", len(results))
+		}
+
+		got12 := results[0]
+		if got12.Err != nil {
+			t.Fatalf("debian:12 unexpected error: %v", got12.Err)
+		}
+		if got12.Kind != semver.UpdateNone {
+			t.Errorf("debian:12 Kind = %v, want %v", got12.Kind, semver.UpdateNone)
+		}
+		if got12.LatestTag != "12" {
+			t.Errorf("debian:12 LatestTag = %q, want %q", got12.LatestTag, "12")
+		}
+		if got12.NewReference != "" {
+			t.Errorf("debian:12 NewReference = %q, want empty", got12.NewReference)
+		}
+
+		got13 := results[1]
+		if got13.Err != nil {
+			t.Fatalf("debian:13 unexpected error: %v", got13.Err)
+		}
+		if got13.Kind != semver.UpdateNone {
+			t.Errorf("debian:13 Kind = %v, want %v", got13.Kind, semver.UpdateNone)
+		}
+	})
+
+	t.Run("reports digest update when target tag exists locally and current tag digest changed", func(t *testing.T) {
+		fetcher := &fakeFetcher{
+			tags: map[string][]string{repo: {"12", "13"}},
+			digests: map[string]string{
+				repo + ":12": digestNew,
+				repo + ":13": digestNew,
+			},
+		}
+		inputs := []ImageInput{
+			{Reference: "debian:12", RepoDigests: []string{"debian@" + digestOld}},
+			{Reference: "debian:13", RepoDigests: []string{"debian@" + digestNew}},
+		}
+
+		results := NewChecker(fetcher).CheckAll(context.Background(), inputs, 2, nil)
+		if len(results) != 2 {
+			t.Fatalf("got %d results, want 2", len(results))
+		}
+
+		got12 := results[0]
+		if got12.Err != nil {
+			t.Fatalf("debian:12 unexpected error: %v", got12.Err)
+		}
+		if got12.Kind != semver.UpdateDigest {
+			t.Errorf("debian:12 Kind = %v, want %v", got12.Kind, semver.UpdateDigest)
+		}
+		if got12.LatestTag != "12" {
+			t.Errorf("debian:12 LatestTag = %q, want %q", got12.LatestTag, "12")
+		}
+		if got12.NewReference != "debian:12" {
+			t.Errorf("debian:12 NewReference = %q, want %q", got12.NewReference, "debian:12")
+		}
+		if got12.RemoteDigest != digestNew {
+			t.Errorf("debian:12 RemoteDigest = %q, want %q", got12.RemoteDigest, digestNew)
+		}
+
+		got13 := results[1]
+		if got13.Kind != semver.UpdateNone {
+			t.Errorf("debian:13 Kind = %v, want %v", got13.Kind, semver.UpdateNone)
+		}
+	})
+
+	t.Run("upgrades both local tags when newer remote tag is not present locally", func(t *testing.T) {
+		fetcher := &fakeFetcher{
+			tags: map[string][]string{repo: {"12", "13", "14"}},
+			digests: map[string]string{
+				repo + ":14": digestNew,
+			},
+		}
+		inputs := []ImageInput{
+			{Reference: "debian:12", RepoDigests: []string{"debian@" + digestOld}},
+			{Reference: "debian:13", RepoDigests: []string{"debian@" + digestOld}},
+		}
+
+		results := NewChecker(fetcher).CheckAll(context.Background(), inputs, 2, nil)
+		if len(results) != 2 {
+			t.Fatalf("got %d results, want 2", len(results))
+		}
+
+		for i, wantRef := range []string{"debian:12", "debian:13"} {
+			got := results[i]
+			if got.Err != nil {
+				t.Fatalf("%s unexpected error: %v", wantRef, got.Err)
+			}
+			if got.Kind != semver.UpdateMajor {
+				t.Errorf("%s Kind = %v, want %v", wantRef, got.Kind, semver.UpdateMajor)
+			}
+			if got.LatestTag != "14" {
+				t.Errorf("%s LatestTag = %q, want %q", wantRef, got.LatestTag, "14")
+			}
+			if got.NewReference != "debian:14" {
+				t.Errorf("%s NewReference = %q, want %q", wantRef, got.NewReference, "debian:14")
+			}
+			if got.RemoteDigest != digestNew {
+				t.Errorf("%s RemoteDigest = %q, want %q", wantRef, got.RemoteDigest, digestNew)
+			}
+		}
+	})
+
+	t.Run("matches normalized repository names across registry aliases", func(t *testing.T) {
+		fetcher := &fakeFetcher{
+			tags: map[string][]string{repo: {"12", "13"}},
+			digests: map[string]string{
+				repo + ":12": digestOld,
+				repo + ":13": digestNew,
+			},
+		}
+		inputs := []ImageInput{
+			{Reference: "debian:12", RepoDigests: []string{"debian@" + digestOld}},
+			{Reference: "docker.io/library/debian:13", RepoDigests: []string{"docker.io/library/debian@" + digestNew}},
+		}
+
+		results := NewChecker(fetcher).CheckAll(context.Background(), inputs, 2, nil)
+		if results[0].Kind != semver.UpdateNone {
+			t.Errorf("debian:12 Kind = %v, want %v", results[0].Kind, semver.UpdateNone)
+		}
+		if results[0].LatestTag != "12" {
+			t.Errorf("debian:12 LatestTag = %q, want %q", results[0].LatestTag, "12")
+		}
+	})
+}

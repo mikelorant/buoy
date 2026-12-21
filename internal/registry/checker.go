@@ -98,10 +98,14 @@ func NewChecker(fetcher Fetcher) *Checker {
 // CheckOne checks a single image. Failures are reported in CheckResult.Err
 // with Kind set to semver.UpdateError.
 func (c *Checker) CheckOne(ctx context.Context, input ImageInput) CheckResult {
+	return c.checkOne(ctx, input, nil)
+}
+
+func (c *Checker) checkOne(ctx context.Context, input ImageInput, localRefs map[string]struct{}) CheckResult {
 	start := time.Now()
 	result := CheckResult{Reference: input.Reference}
 
-	c.check(ctx, input, &result)
+	c.check(ctx, input, localRefs, &result)
 
 	if result.Err != nil {
 		result.Kind = semver.UpdateError
@@ -110,7 +114,7 @@ func (c *Checker) CheckOne(ctx context.Context, input ImageInput) CheckResult {
 	return result
 }
 
-func (c *Checker) check(ctx context.Context, input ImageInput, result *CheckResult) {
+func (c *Checker) check(ctx context.Context, input ImageInput, localRefs map[string]struct{}, result *CheckResult) {
 	ref, err := name.ParseReference(input.Reference)
 	if err != nil {
 		result.Err = fmt.Errorf("parse reference %q: %w", input.Reference, err)
@@ -150,22 +154,26 @@ func (c *Checker) check(ctx context.Context, input ImageInput, result *CheckResu
 				result.Err = fmt.Errorf("parse upgrade reference: %w", err)
 				return
 			}
-			digest, err := c.fetcher.Head(ctx, newRef)
-			if err != nil {
-				if isRegistryNotFoundOrUnauthorized(err) {
-					result.Kind = semver.UpdateSkipped
-					result.Err = nil
+			targetKey := normalizeRefKey(newRef)
+			_, existsLocally := localRefs[targetKey]
+			if !existsLocally || targetKey == "" || targetKey == normalizeRefKey(ref) {
+				digest, err := c.fetcher.Head(ctx, newRef)
+				if err != nil {
+					if isRegistryNotFoundOrUnauthorized(err) {
+						result.Kind = semver.UpdateSkipped
+						result.Err = nil
+						return
+					}
+					result.Err = fmt.Errorf("head %s: %w", newRef.Name(), err)
 					return
 				}
-				result.Err = fmt.Errorf("head %s: %w", newRef.Name(), err)
+
+				result.LatestTag = bestTag
+				result.NewReference = newRef.String()
+				result.RemoteDigest = digest
+				result.Kind = kind
 				return
 			}
-
-			result.LatestTag = bestTag
-			result.NewReference = newRef.String()
-			result.RemoteDigest = digest
-			result.Kind = kind
-			return
 		}
 	}
 
@@ -197,6 +205,17 @@ func (c *Checker) CheckAll(ctx context.Context, inputs []ImageInput, concurrency
 		concurrency = 1
 	}
 
+	localRefs := make(map[string]struct{}, len(inputs))
+	for _, input := range inputs {
+		ref, err := name.ParseReference(input.Reference)
+		if err != nil {
+			continue
+		}
+		if key := normalizeRefKey(ref); key != "" {
+			localRefs[key] = struct{}{}
+		}
+	}
+
 	results := make([]CheckResult, len(inputs))
 	indexes := make(chan int)
 
@@ -209,7 +228,7 @@ func (c *Checker) CheckAll(ctx context.Context, inputs []ImageInput, concurrency
 		go func() {
 			defer wg.Done()
 			for i := range indexes {
-				results[i] = c.CheckOne(ctx, inputs[i])
+				results[i] = c.checkOne(ctx, inputs[i], localRefs)
 				if onResult != nil {
 					callback.Lock()
 					onResult(results[i])
@@ -226,6 +245,15 @@ func (c *Checker) CheckAll(ctx context.Context, inputs []ImageInput, concurrency
 	wg.Wait()
 
 	return results
+}
+
+// normalizeRefKey returns a normalized "repository:tag" key for ref, or ""
+// for digest-pinned references.
+func normalizeRefKey(ref name.Reference) string {
+	if _, pinned := ref.(name.Digest); pinned {
+		return ""
+	}
+	return ref.Context().Name() + ":" + ref.Identifier()
 }
 
 // localDigest returns the "sha256:..." digest from repoDigests that belongs
