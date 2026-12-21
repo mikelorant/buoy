@@ -117,6 +117,20 @@ func ShortDigest(digest string) string {
 	return d
 }
 
+// FormatTag formats the TAG column for a CheckResult.
+func FormatTag(res registry.CheckResult) string {
+	if res.CurrentTag != "" {
+		return res.CurrentTag
+	}
+	if _, dig, found := strings.Cut(res.Reference, "@"); found {
+		return "@" + ShortDigest(dig)
+	}
+	if res.CurrentDigest != "" {
+		return "@" + ShortDigest(res.CurrentDigest)
+	}
+	return "-"
+}
+
 // FormatCurrent formats the CURRENT column for a CheckResult.
 func FormatCurrent(res registry.CheckResult) string {
 	tag := res.CurrentTag
@@ -139,27 +153,18 @@ func FormatCurrent(res registry.CheckResult) string {
 }
 
 // FormatLatest formats the LATEST column for a CheckResult.
+// Returns "" (empty cell) when no update is available.
 func FormatLatest(res registry.CheckResult) string {
 	switch res.Kind {
 	case semver.UpdatePatch, semver.UpdateMinor, semver.UpdateMajor:
-		if res.LatestTag != "" {
-			return res.LatestTag
-		}
-		return "-"
+		return res.LatestTag
 	case semver.UpdateDigest:
-		tag := res.LatestTag
-		if tag == "" {
-			tag = res.CurrentTag
-		}
 		if res.RemoteDigest != "" {
-			return fmt.Sprintf("%s (%s)", tag, ShortDigest(res.RemoteDigest))
+			return "@" + ShortDigest(res.RemoteDigest)
 		}
-		if tag != "" {
-			return tag
-		}
-		return "-"
+		return ""
 	default:
-		return "-"
+		return ""
 	}
 }
 

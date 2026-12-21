@@ -3,10 +3,12 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"charm.land/bubbles/v2/progress"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -103,6 +105,16 @@ type (
 		results []registry.CheckResult
 	}
 
+	pullStreamMsg struct {
+		pos    int
+		rowIdx int
+		events <-chan tea.Msg
+	}
+	pullProgressMsg struct {
+		pos      int
+		rowIdx   int
+		progress runtime.PullProgress
+	}
 	pullResultMsg struct {
 		pos    int
 		rowIdx int
@@ -128,13 +140,18 @@ type Model struct {
 	scanTotal  int
 	scanErr    error
 
-	rows     []Row
-	cursor   int
-	selected map[int]bool
+	rows        []Row
+	cursor      int
+	selected    map[int]bool
+	groupByHash bool
 
 	confirmTargets []int
 	pullStates     map[int]pullState
 	pullPos        int
+	pullBar        progress.Model
+	pullEvents     <-chan tea.Msg
+	pullProgress   *runtime.PullProgress
+	pullPercent    float64
 
 	banner      string
 	bannerIsErr bool
@@ -160,6 +177,10 @@ func NewModel(ctx context.Context, opts Options) Model {
 		spinner.WithSpinner(spinner.Dot),
 		spinner.WithStyle(lipgloss.NewStyle().Foreground(colorCyan)),
 	)
+	pb := progress.New(
+		progress.WithColors(colorCyan, colorBlue),
+		progress.WithWidth(40),
+	)
 	return Model{
 		ctx:         ctx,
 		runtime:     opts.Runtime,
@@ -169,6 +190,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 		nowFn:       nowFn,
 		state:       stateScanning,
 		spinner:     sp,
+		pullBar:     pb,
 		selected:    make(map[int]bool),
 		pullStates:  make(map[int]pullState),
 	}
@@ -192,12 +214,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		if msg.Width > 0 {
+			m.pullBar.SetWidth(max(20, min(60, msg.Width-24)))
+		}
 		return m, nil
 
 	case spinner.TickMsg:
 		if m.state == stateScanning || m.state == stateUpdating {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
+			return m, cmd
+		}
+		return m, nil
+
+	case progress.FrameMsg:
+		if m.state == stateUpdating {
+			var cmd tea.Cmd
+			m.pullBar, cmd = m.pullBar.Update(msg)
 			return m, cmd
 		}
 		return m, nil
@@ -234,6 +267,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				},
 				Checking: true,
 			}
+		}
+		if m.groupByHash {
+			m.applySortOrder()
+			images = m.images()
 		}
 
 		if len(images) == 0 {
@@ -298,7 +335,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case pullStreamMsg:
+		if msg.pos != m.pullPos {
+			return m, nil
+		}
+		m.pullEvents = msg.events
+		return m, waitForPullEventCmd(m.pullEvents)
+
+	case pullProgressMsg:
+		if msg.pos != m.pullPos {
+			return m, nil
+		}
+		p := msg.progress
+		m.pullProgress = &p
+		m.pullPercent = pullProgressPercent(p)
+		cmd := m.pullBar.SetPercent(m.pullPercent)
+		return m, tea.Batch(cmd, waitForPullEventCmd(m.pullEvents))
+
 	case pullResultMsg:
+		m.pullEvents = nil
+		m.pullProgress = nil
+		m.pullPercent = 0
 		if msg.err != nil {
 			m.pullStates[msg.rowIdx] = pullState{status: pullFailed, err: msg.err}
 		} else {
@@ -311,7 +368,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if nextPos < len(m.confirmTargets) {
 			nextIdx := m.confirmTargets[nextPos]
 			m.pullStates[nextIdx] = pullState{status: pullPulling}
-			return m, m.pullNextCmd(nextPos)
+			resetCmd := m.pullBar.SetPercent(0)
+			return m, tea.Batch(resetCmd, m.pullNextCmd(nextPos))
 		}
 
 		m.state = stateDone
@@ -368,6 +426,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.confirmTargets = targets
 			m.banner = ""
 			m.state = stateConfirm
+		case "g":
+			m.toggleGroupByHash()
+			return m, nil
 		case "r":
 			return m.restartScan()
 		}
@@ -389,8 +450,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.pullPos = 0
+			m.pullEvents = nil
+			m.pullProgress = nil
+			m.pullPercent = 0
 			m.state = stateUpdating
-			return m, tea.Batch(m.spinner.Tick, m.pullNextCmd(0))
+			return m, tea.Batch(m.spinner.Tick, m.pullBar.SetPercent(0), m.pullNextCmd(0))
 		case "n", "N", "esc":
 			m.confirmTargets = nil
 			m.state = stateReady
@@ -493,6 +557,10 @@ func (m Model) restartScan() (Model, tea.Cmd) {
 	m.selected = make(map[int]bool)
 	m.confirmTargets = nil
 	m.pullStates = make(map[int]pullState)
+	m.pullPos = 0
+	m.pullEvents = nil
+	m.pullProgress = nil
+	m.pullPercent = 0
 	m.banner = ""
 	m.bannerIsErr = false
 	return m, tea.Batch(m.spinner.Tick, m.listImagesCmd())
@@ -615,9 +683,48 @@ func (m Model) pullNextCmd(pos int) tea.Cmd {
 	ctx := m.ctx
 
 	return func() tea.Msg {
-		err := rt.PullImage(ctx, newRef)
-		return pullResultMsg{pos: pos, rowIdx: idx, err: err}
+		ch := make(chan tea.Msg, 32)
+		go func() {
+			defer close(ch)
+			err := rt.PullImageWithProgress(ctx, newRef, func(p runtime.PullProgress) {
+				ch <- pullProgressMsg{pos: pos, rowIdx: idx, progress: p}
+			})
+			ch <- pullResultMsg{pos: pos, rowIdx: idx, err: err}
+		}()
+		return pullStreamMsg{pos: pos, rowIdx: idx, events: ch}
 	}
+}
+
+func waitForPullEventCmd(ch <-chan tea.Msg) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		msg, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return msg
+	}
+}
+
+func pullProgressPercent(p runtime.PullProgress) float64 {
+	var pct float64
+	switch {
+	case p.TotalBytes > 0:
+		pct = float64(p.TotalDownloaded) / float64(p.TotalBytes)
+	case p.LayersTotal > 0:
+		pct = float64(p.LayersDone) / float64(p.LayersTotal)
+	default:
+		return 0
+	}
+	if pct < 0 {
+		return 0
+	}
+	if pct > 1 {
+		return 1
+	}
+	return pct
 }
 
 // View renders the interactive TUI.
@@ -648,9 +755,14 @@ func (m Model) renderHeader() string {
 	if m.runtime != nil {
 		rtKind = string(m.runtime.Kind())
 	}
+	summary := ComputeDiskSummary(m.rows)
+	countPart := fmt.Sprintf("%d images", len(m.rows))
+	if summary.TotalImages > 0 && summary.UniqueImages < summary.TotalImages {
+		countPart = fmt.Sprintf("%d images (%d unique)", summary.TotalImages, summary.UniqueImages)
+	}
 	title := styleTitle.Render("buoy")
-	meta := styleSubtitle.Render(fmt.Sprintf(" · %s · %d images · %d updates available",
-		rtKind, len(m.rows), m.updatableCount()))
+	meta := styleSubtitle.Render(fmt.Sprintf(" · %s · %s · %d updates available",
+		rtKind, countPart, m.updatableCount()))
 	return title + meta
 }
 
@@ -661,6 +773,10 @@ func (m Model) renderScanning() string {
 	if len(m.rows) > 0 {
 		b.WriteString("\n")
 		b.WriteString(m.renderInteractiveTable(true))
+		if total := FormatBottomTotal(m.images()); total != "" {
+			b.WriteString("\n")
+			b.WriteString(styleSubtitle.Render(total))
+		}
 		b.WriteString("\n\n")
 		b.WriteString(m.renderDetailPanel())
 		if m.banner != "" {
@@ -694,6 +810,10 @@ func (m Model) renderReady() string {
 	}
 
 	b.WriteString(m.renderInteractiveTable(true))
+	if total := FormatBottomTotal(m.images()); total != "" {
+		b.WriteString("\n")
+		b.WriteString(styleSubtitle.Render(total))
+	}
 	b.WriteString("\n\n")
 	b.WriteString(m.renderDetailPanel())
 
@@ -707,7 +827,7 @@ func (m Model) renderReady() string {
 	}
 
 	b.WriteString("\n\n")
-	b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [enter/u] pull  [r] re-scan  [q] quit"))
+	b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [enter/u] pull  [g] group  [r] re-scan  [q] quit"))
 	return b.String()
 }
 
@@ -742,8 +862,7 @@ func (m Model) renderUpdatingOrDone() string {
 
 	if m.state == stateUpdating {
 		b.WriteString("\n\n")
-		b.WriteString(styleBannerInfo.Render(fmt.Sprintf("%s Pulling images (%d/%d)...",
-			m.spinner.View(), m.pullPos+1, len(m.confirmTargets))))
+		b.WriteString(m.renderPullProgress())
 		b.WriteString("\n\n")
 		b.WriteString(styleHelp.Render("[ctrl+c] abort"))
 		return b.String()
@@ -763,15 +882,85 @@ func (m Model) renderUpdatingOrDone() string {
 	return b.String()
 }
 
+func (m Model) renderPullProgress() string {
+	var currentRef string
+	if m.pullPos >= 0 && m.pullPos < len(m.confirmTargets) {
+		idx := m.confirmTargets[m.pullPos]
+		currentRef = m.rows[idx].Result.NewReference
+		if currentRef == "" {
+			currentRef = m.rows[idx].Image.Reference
+		}
+	}
+	if currentRef == "" {
+		currentRef = "image"
+	}
+
+	var lines []string
+	lines = append(lines, styleBannerInfo.Render(fmt.Sprintf("%s Pulling %s (%d/%d)...",
+		m.spinner.View(), currentRef, m.pullPos+1, len(m.confirmTargets))))
+
+	p := m.pullProgress
+	var overallMeta string
+	switch {
+	case p != nil && p.TotalBytes > 0:
+		overallMeta = fmt.Sprintf("%s / %s",
+			runtime.FormatBytes(p.TotalDownloaded), runtime.FormatBytes(p.TotalBytes))
+	case p != nil && p.LayersTotal > 0:
+		overallMeta = fmt.Sprintf("%d/%d layers", p.LayersDone, p.LayersTotal)
+	default:
+		overallMeta = "preparing..."
+	}
+	lines = append(lines, fmt.Sprintf("%s  %s", m.pullBar.ViewAs(m.pullPercent), styleSubtitle.Render(overallMeta)))
+
+	if p != nil {
+		var layerLine string
+		switch {
+		case p.LayerID != "" && p.LayerTotalBytes > 0:
+			layerLine = fmt.Sprintf("Layer %s: %s / %s · %d/%d layers done",
+				p.LayerID,
+				runtime.FormatBytes(p.LayerCurrentBytes),
+				runtime.FormatBytes(p.LayerTotalBytes),
+				p.LayersDone,
+				p.LayersTotal,
+			)
+		case p.LayerID != "" && p.Status != "":
+			layerLine = fmt.Sprintf("Layer %s: %s · %d/%d layers done",
+				p.LayerID, p.Status, p.LayersDone, p.LayersTotal)
+		case p.LayerID != "":
+			layerLine = fmt.Sprintf("Layer %s · %d/%d layers done",
+				p.LayerID, p.LayersDone, p.LayersTotal)
+		case p.Status != "" && p.LayersTotal > 0:
+			layerLine = fmt.Sprintf("%s · %d/%d layers done",
+				p.Status, p.LayersDone, p.LayersTotal)
+		case p.Status != "":
+			layerLine = p.Status
+		}
+		if layerLine != "" {
+			lines = append(lines, styleSubtitle.Render(layerLine))
+		}
+	}
+
+	return styleBox.Render(strings.Join(lines, "\n"))
+}
+
 func (m Model) renderInteractiveTable(showCursor bool) string {
 	now := m.now()
-	rows := make([][]string, len(m.rows))
+	linkRows := make([]LinkRow, len(m.rows))
 	for i, row := range m.rows {
-		res := row.Result
-		ref := res.Reference
+		ref := row.Result.Reference
 		if ref == "" {
 			ref = row.Image.Reference
 		}
+		linkRows[i] = LinkRow{
+			ImageName: ImageName(ref),
+			ImageID:   row.Image.ID,
+		}
+	}
+	links := RenderLinks(linkRows)
+
+	rows := make([][]string, len(m.rows))
+	for i, row := range m.rows {
+		res := row.Result
 		updatable := !row.Checking && IsUpdatable(res.Kind)
 
 		prefix := "  "
@@ -780,10 +969,15 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 		}
 		checkCol := prefix + FormatCheckbox(updatable, m.selected[i])
 
+		sizeCol := FormatSize(row.Image.Size)
+		if links.IsDuplicate[i] && sizeCol != "-" {
+			sizeCol += "*"
+		}
+
 		latestCol := FormatLatest(res)
 		statusCol := FormatStatus(res.Kind, m.icons)
 		if row.Checking {
-			latestCol = "-"
+			latestCol = ""
 			statusCol = styleStatusGray.Render(m.spinner.View() + " Checking...")
 		} else if ps, ok := m.pullStates[i]; ok {
 			statusCol = m.formatPullStatus(ps)
@@ -791,10 +985,10 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 
 		rows[i] = []string{
 			checkCol,
-			ImageName(ref),
-			FormatSize(row.Image.Size),
+			links.ImageCells[i],
+			sizeCol,
 			FormatAge(row.Image.Created, now),
-			FormatCurrent(res),
+			FormatTag(res),
 			latestCol,
 			statusCol,
 		}
@@ -803,7 +997,7 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
-		Headers("", "IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS").
+		Headers("", "IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			if row == table.HeaderRow {
@@ -895,7 +1089,223 @@ func (m Model) renderDetailPanel() string {
 		lines = append(lines, fmt.Sprintf("Error:  %s", errText))
 	}
 
+	if id := normalizeImageID(row.Image.ID); id != "" {
+		var others []string
+		for i, other := range m.rows {
+			if i == m.cursor {
+				continue
+			}
+			if normalizeImageID(other.Image.ID) == id {
+				otherRef := other.Result.Reference
+				if otherRef == "" {
+					otherRef = other.Image.Reference
+				}
+				if otherRef != "" {
+					others = append(others, otherRef)
+				}
+			}
+		}
+		if len(others) > 0 {
+			lines = append(lines, fmt.Sprintf("Shared ID: sha256:%s (also tagged as %s)",
+				ShortDigest(id), strings.Join(others, ", ")))
+		}
+	}
+
 	return styleBox.Render(strings.Join(lines, "\n"))
+}
+
+// DiskSummary summarizes total and deduplicated disk usage across local images.
+type DiskSummary struct {
+	TotalImages   int
+	UniqueImages  int
+	TotalBytes    int64
+	SharedBytes   int64
+	SharedIDCount int
+}
+
+// ComputeDiskSummary computes deduplicated disk usage from TUI rows.
+func ComputeDiskSummary(rows []Row) DiskSummary {
+	images := make([]runtime.LocalImage, len(rows))
+	for i, r := range rows {
+		images[i] = r.Image
+	}
+	return computeDiskSummaryImages(images)
+}
+
+func computeDiskSummaryImages(images []runtime.LocalImage) DiskSummary {
+	var summary DiskSummary
+	summary.TotalImages = len(images)
+	if len(images) == 0 {
+		return summary
+	}
+
+	idCounts := make(map[string]int)
+	idSizes := make(map[string]int64)
+	var idOrder []string
+
+	for _, img := range images {
+		sz, _ := runtime.ParseImageSize(img.Size)
+		id := normalizeImageID(img.ID)
+		if id == "" {
+			summary.UniqueImages++
+			summary.TotalBytes += sz
+			continue
+		}
+		if idCounts[id] == 0 {
+			idOrder = append(idOrder, id)
+		}
+		idCounts[id]++
+		if sz > idSizes[id] {
+			idSizes[id] = sz
+		}
+	}
+
+	for _, id := range idOrder {
+		summary.UniqueImages++
+		sz := idSizes[id]
+		summary.TotalBytes += sz
+		if idCounts[id] >= 2 {
+			summary.SharedIDCount++
+			summary.SharedBytes += sz
+		}
+	}
+
+	return summary
+}
+
+// FormatBottomTotal formats the deduplicated disk summary line displayed below the table.
+func FormatBottomTotal(images []runtime.LocalImage) string {
+	s := computeDiskSummaryImages(images)
+	if s.TotalImages == 0 {
+		return ""
+	}
+	totalStr := runtime.FormatBytes(s.TotalBytes)
+	if s.UniqueImages < s.TotalImages {
+		return fmt.Sprintf("Total: %d images (%d unique) · %s on disk (* %s shared across %d image IDs)",
+			s.TotalImages, s.UniqueImages, totalStr, runtime.FormatBytes(s.SharedBytes), s.SharedIDCount)
+	}
+	return fmt.Sprintf("Total: %d images · %s on disk", s.TotalImages, totalStr)
+}
+
+func (m Model) images() []runtime.LocalImage {
+	imgs := make([]runtime.LocalImage, len(m.rows))
+	for i, row := range m.rows {
+		imgs[i] = row.Image
+	}
+	return imgs
+}
+
+func normalizeImageID(id string) string {
+	return strings.TrimPrefix(strings.TrimSpace(id), "sha256:")
+}
+
+func (m *Model) toggleGroupByHash() {
+	m.groupByHash = !m.groupByHash
+	m.applySortOrder()
+}
+
+func (m *Model) applySortOrder() {
+	if len(m.rows) == 0 {
+		return
+	}
+	type indexedRow struct {
+		origIdx int
+		row     Row
+	}
+	items := make([]indexedRow, len(m.rows))
+	for i, r := range m.rows {
+		items[i] = indexedRow{origIdx: i, row: r}
+	}
+
+	rowRef := func(r Row) string {
+		if r.Result.Reference != "" {
+			return r.Result.Reference
+		}
+		return r.Image.Reference
+	}
+	rowTag := func(r Row) string {
+		if r.Result.CurrentTag != "" {
+			return r.Result.CurrentTag
+		}
+		return r.Image.Tag
+	}
+
+	// Always establish canonical natural order first.
+	slices.SortStableFunc(items, func(a, b indexedRow) int {
+		refA, refB := rowRef(a.row), rowRef(b.row)
+		if cmp := NaturalCompare(ImageName(refA), ImageName(refB)); cmp != 0 {
+			return cmp
+		}
+		if cmp := NaturalCompare(rowTag(a.row), rowTag(b.row)); cmp != 0 {
+			return cmp
+		}
+		return NaturalCompare(refA, refB)
+	})
+
+	if m.groupByHash {
+		groupRank := make(map[string]int, len(items))
+		for natIdx, item := range items {
+			if id := normalizeImageID(item.row.Image.ID); id != "" {
+				if _, exists := groupRank[id]; !exists {
+					groupRank[id] = natIdx
+				}
+			}
+		}
+		ranks := make([]int, len(items))
+		for natIdx, item := range items {
+			if id := normalizeImageID(item.row.Image.ID); id != "" {
+				ranks[natIdx] = groupRank[id]
+			} else {
+				ranks[natIdx] = natIdx
+			}
+		}
+		type rankedItem struct {
+			item   indexedRow
+			natIdx int
+			rank   int
+		}
+		ranked := make([]rankedItem, len(items))
+		for i, item := range items {
+			ranked[i] = rankedItem{item: item, natIdx: i, rank: ranks[i]}
+		}
+		slices.SortStableFunc(ranked, func(a, b rankedItem) int {
+			if a.rank != b.rank {
+				if a.rank < b.rank {
+					return -1
+				}
+				return 1
+			}
+			if a.natIdx < b.natIdx {
+				return -1
+			}
+			if a.natIdx > b.natIdx {
+				return 1
+			}
+			return 0
+		})
+		for i, r := range ranked {
+			items[i] = r.item
+		}
+	}
+
+	newCursor := m.cursor
+	newSelected := make(map[int]bool, len(m.selected))
+	newPullStates := make(map[int]pullState, len(m.pullStates))
+	for newIdx, item := range items {
+		m.rows[newIdx] = item.row
+		if item.origIdx == m.cursor {
+			newCursor = newIdx
+		}
+		if m.selected[item.origIdx] {
+			newSelected[newIdx] = true
+		}
+		if ps, ok := m.pullStates[item.origIdx]; ok {
+			newPullStates[newIdx] = ps
+		}
+	}
+	m.cursor = newCursor
+	m.selected = newSelected
+	m.pullStates = newPullStates
 }
 
 // RenderTable renders a non-interactive rounded-border table of check entries.
@@ -909,18 +1319,33 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 	sorted := append([]CheckEntry(nil), entries...)
 	SortEntries(sorted)
 
-	rows := make([][]string, len(sorted))
+	images := make([]runtime.LocalImage, len(sorted))
+	linkRows := make([]LinkRow, len(sorted))
 	for i, entry := range sorted {
-		res := entry.Result
-		ref := res.Reference
+		images[i] = entry.Image
+		ref := entry.Result.Reference
 		if ref == "" {
 			ref = entry.Image.Reference
 		}
+		linkRows[i] = LinkRow{
+			ImageName: ImageName(ref),
+			ImageID:   entry.Image.ID,
+		}
+	}
+	links := RenderLinks(linkRows)
+
+	rows := make([][]string, len(sorted))
+	for i, entry := range sorted {
+		res := entry.Result
+		sizeCol := FormatSize(entry.Image.Size)
+		if links.IsDuplicate[i] && sizeCol != "-" {
+			sizeCol += "*"
+		}
 		rows[i] = []string{
-			ImageName(ref),
-			FormatSize(entry.Image.Size),
+			links.ImageCells[i],
+			sizeCol,
 			FormatAge(entry.Image.Created, now),
-			FormatCurrent(res),
+			FormatTag(res),
 			FormatLatest(res),
 			FormatStatus(res.Kind, icons),
 		}
@@ -929,7 +1354,7 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
-		Headers("IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS").
+		Headers("IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			if row == table.HeaderRow {
@@ -944,5 +1369,9 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 			return styleTableCell
 		})
 
-	return t.Render()
+	rendered := t.Render()
+	if total := FormatBottomTotal(images); total != "" {
+		return rendered + "\n" + styleSubtitle.Render(total)
+	}
+	return rendered
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/mikelorant/buoy/internal/registry"
 	"github.com/mikelorant/buoy/internal/runtime"
@@ -18,10 +19,11 @@ import (
 )
 
 type fakeRuntime struct {
-	kind   runtime.RuntimeKind
-	images []runtime.LocalImage
-	listFn func(ctx context.Context) ([]runtime.LocalImage, error)
-	pullFn func(ctx context.Context, ref string) error
+	kind           runtime.RuntimeKind
+	images         []runtime.LocalImage
+	listFn         func(ctx context.Context) ([]runtime.LocalImage, error)
+	pullFn         func(ctx context.Context, ref string) error
+	pullProgressFn func(ctx context.Context, ref string, onProgress func(runtime.PullProgress)) error
 
 	mu     sync.Mutex
 	pulled []string
@@ -59,8 +61,17 @@ func (f *fakeRuntime) PullImage(ctx context.Context, ref string) error {
 	return nil
 }
 
-func (f *fakeRuntime) PullImageWithProgress(ctx context.Context, ref string, _ func(runtime.PullProgress)) error {
-	return f.PullImage(ctx, ref)
+func (f *fakeRuntime) PullImageWithProgress(ctx context.Context, ref string, onProgress func(runtime.PullProgress)) error {
+	f.mu.Lock()
+	f.pulled = append(f.pulled, ref)
+	f.mu.Unlock()
+	if f.pullProgressFn != nil {
+		return f.pullProgressFn(ctx, ref, onProgress)
+	}
+	if f.pullFn != nil {
+		return f.pullFn(ctx, ref)
+	}
+	return nil
 }
 
 func (f *fakeRuntime) RecreateContainer(context.Context, runtime.ContainerInfo, string) error {
@@ -119,9 +130,9 @@ func drainCmd(m Model, cmd tea.Cmd) (Model, []tea.Msg) {
 		next, nextCmd = m.Update(msg)
 		m = next.(Model)
 		if nextCmd != nil {
-			// Stop re-enqueuing spinner ticks infinitely.
+			// Stop re-enqueuing spinner/progress ticks infinitely.
 			switch msg.(type) {
-			case scanImagesMsg, scanStreamMsg, scanProgressMsg, pullResultMsg:
+			case scanImagesMsg, scanStreamMsg, scanProgressMsg, pullStreamMsg, pullProgressMsg, pullResultMsg:
 				queue = append(queue, nextCmd)
 			}
 		}
@@ -318,8 +329,8 @@ func TestFormatColumns(t *testing.T) {
 	if got := ImageName(semverRes.Reference); got != "nextcloud" {
 		t.Errorf("ImageName = %q, want %q", got, "nextcloud")
 	}
-	if got := FormatCurrent(semverRes); got != "25.0.13-apache" {
-		t.Errorf("FormatCurrent = %q, want %q", got, "25.0.13-apache")
+	if got := FormatTag(semverRes); got != "25.0.13-apache" {
+		t.Errorf("FormatTag = %q, want %q", got, "25.0.13-apache")
 	}
 	if got := FormatLatest(semverRes); got != "31.0.0-apache" {
 		t.Errorf("FormatLatest = %q, want %q", got, "31.0.0-apache")
@@ -337,11 +348,22 @@ func TestFormatColumns(t *testing.T) {
 	if got := ImageName(digestRes.Reference); got != "ghcr.io/org/app" {
 		t.Errorf("ImageName = %q, want %q", got, "ghcr.io/org/app")
 	}
-	if got := FormatCurrent(digestRes); got != "latest (abc1234)" {
-		t.Errorf("FormatCurrent(digest) = %q, want %q", got, "latest (abc1234)")
+	if got := FormatTag(digestRes); got != "latest" {
+		t.Errorf("FormatTag(digest) = %q, want %q", got, "latest")
 	}
-	if got := FormatLatest(digestRes); got != "latest (def5678)" {
-		t.Errorf("FormatLatest(digest) = %q, want %q", got, "latest (def5678)")
+	if got := FormatLatest(digestRes); got != "@def5678" {
+		t.Errorf("FormatLatest(digest) = %q, want %q", got, "@def5678")
+	}
+
+	pinnedRes := registry.CheckResult{
+		Reference: "alpine@sha256:1234567890abcdef",
+		Kind:      semver.UpdateSkipped,
+	}
+	if got := FormatTag(pinnedRes); got != "@1234567" {
+		t.Errorf("FormatTag(pinned) = %q, want %q", got, "@1234567")
+	}
+	if got := FormatLatest(pinnedRes); got != "" {
+		t.Errorf("FormatLatest(skipped) = %q, want empty", got)
 	}
 
 	upToDate := registry.CheckResult{
@@ -350,8 +372,16 @@ func TestFormatColumns(t *testing.T) {
 		LatestTag:  "7.2.4",
 		Kind:       semver.UpdateNone,
 	}
-	if got := FormatLatest(upToDate); got != "-" {
-		t.Errorf("FormatLatest(upToDate) = %q, want %q", got, "-")
+	if got := FormatLatest(upToDate); got != "" {
+		t.Errorf("FormatLatest(upToDate) = %q, want empty", got)
+	}
+
+	errRes := registry.CheckResult{
+		Reference: "broken:1.0.0",
+		Kind:      semver.UpdateError,
+	}
+	if got := FormatLatest(errRes); got != "" {
+		t.Errorf("FormatLatest(error) = %q, want empty", got)
 	}
 }
 
@@ -389,12 +419,12 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	}
 
 	scanView := m.View().Content
-	for _, want := range []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking..."} {
+	for _, want := range []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking...", "Total: 2 images · 320MB on disk"} {
 		if !strings.Contains(scanView, want) {
 			t.Errorf("scanning view missing %q:\n%s", want, scanView)
 		}
 	}
-	assertHeaderOrder(t, scanView, []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"})
+	assertHeaderOrder(t, scanView, []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"})
 
 	// Cannot select row while still checking.
 	next, _ = m.Update(keySpecial(tea.KeySpace))
@@ -761,12 +791,12 @@ func TestRenderTable(t *testing.T) {
 	}
 
 	out := RenderTableAt(entries, true, now)
-	for _, want := range []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "45 minutes ago", "130MB", "2 weeks ago", "latest (1111111)", "latest (2222222)", "Up to date", "╭", "╯"} {
+	for _, want := range []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "45 minutes ago", "130MB", "2 weeks ago", "latest", "@2222222", "Up to date", "╭", "╯", "Total: 3 images · 1.23GB on disk"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("RenderTableAt output missing %q:\n%s", want, out)
 		}
 	}
-	assertHeaderOrder(t, out, []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"})
+	assertHeaderOrder(t, out, []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"})
 	if strings.Contains(out, "TIME") {
 		t.Errorf("RenderTableAt output unexpectedly contains TIME column:\n%s", out)
 	}
@@ -792,18 +822,43 @@ func stripANSI(s string) string {
 }
 
 func tableHeaderAndDataRows(rendered string) (header []string, data [][]string) {
+	var boundaries []int
+	var lineWidth int
 	for _, rawLine := range strings.Split(stripANSI(rendered), "\n") {
 		if !strings.HasPrefix(rawLine, "│") || !strings.HasSuffix(rawLine, "│") {
 			continue
 		}
-		trimmed := strings.TrimPrefix(rawLine, "│")
-		trimmed = strings.TrimSuffix(trimmed, "│")
-		cells := strings.Split(trimmed, "│")
+		runes := []rune(rawLine)
 		if header == nil {
-			header = cells
-		} else {
-			data = append(data, cells)
+			lineWidth = len(runes)
+			for idx, r := range runes {
+				if r == '│' {
+					boundaries = append(boundaries, idx)
+				}
+			}
+			for i := 0; i+1 < len(boundaries); i++ {
+				header = append(header, string(runes[boundaries[i]+1:boundaries[i+1]]))
+			}
+			continue
 		}
+		if len(runes) != lineWidth {
+			continue
+		}
+		matchesBorders := true
+		for _, b := range boundaries {
+			if runes[b] != '│' {
+				matchesBorders = false
+				break
+			}
+		}
+		if !matchesBorders {
+			continue
+		}
+		var cells []string
+		for i := 0; i+1 < len(boundaries); i++ {
+			cells = append(cells, string(runes[boundaries[i]+1:boundaries[i+1]]))
+		}
+		data = append(data, cells)
 	}
 	return header, data
 }
@@ -897,13 +952,13 @@ func TestTableColumnOrderAndRightAlignedSize(t *testing.T) {
 		},
 	}
 
-	// Non-interactive table: IMAGE | SIZE | AGE | CURRENT | LATEST | STATUS, SIZE is column 1.
+	// Non-interactive table: IMAGE | SIZE | AGE | TAG | LATEST | STATUS, SIZE is column 1.
 	rendered := RenderTableAt(entries, false, now)
-	assertHeaderOrder(t, rendered, []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"})
+	assertHeaderOrder(t, rendered, []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"})
 	// Naturally sorted: alpine, nextcloud, nginx, scratch.
 	assertColumnRightAligned(t, rendered, 1, []string{"8.66MB", "1.54GB", "214MB", "-"})
 
-	// Interactive table: "" | IMAGE | SIZE | AGE | CURRENT | LATEST | STATUS, SIZE is column 2.
+	// Interactive table: "" | IMAGE | SIZE | AGE | TAG | LATEST | STATUS, SIZE is column 2.
 	m := NewModel(context.Background(), Options{
 		Runtime: &fakeRuntime{kind: runtime.KindDocker},
 		Checker: &fakeChecker{},
@@ -924,11 +979,363 @@ func TestTableColumnOrderAndRightAlignedSize(t *testing.T) {
 	if len(header) != 7 || strings.TrimSpace(header[0]) != "" {
 		t.Fatalf("expected 7 columns with empty checkbox header, got %v\n%s", header, interactive)
 	}
-	assertHeaderOrder(t, interactive, []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"})
+	assertHeaderOrder(t, interactive, []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"})
 	assertColumnRightAligned(t, interactive, 2, []string{"8.66MB", "1.54GB", "214MB", "-"})
 
 	// Interactive table with explicit terminal width should keep SIZE right-aligned.
 	m.width = 120
 	interactiveWide := m.renderInteractiveTable(true)
 	assertColumnRightAligned(t, interactiveWide, 2, []string{"8.66MB", "1.54GB", "214MB", "-"})
+}
+
+func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
+	if got := FormatBottomTotal(nil); got != "" {
+		t.Errorf("FormatBottomTotal(nil) = %q, want empty", got)
+	}
+
+	// Mockup 9-row dataset: 7 unique IDs, 2 shared IDs (245MB + 187MB = 432MB), total 1280.2MB -> 1.28GB.
+	images := []runtime.LocalImage{
+		{ID: "sha256:3f2c1a0", Reference: "alpine:3.20", Size: "7.8MB"},
+		{ID: "sha256:a1b2c3d", Reference: "api:dev", Size: "245MB"},
+		{ID: "sha256:9f8e7d6", Reference: "base-nginx:1.25", Size: "187MB"},
+		{ID: "sha256:8c4e19b", Reference: "immich-server:v1.126.1", Size: "312MB"},
+		{ID: "sha256:5a1f02d", Reference: "nextcloud:25.0.13-apache", Size: "216MB"},
+		{ID: "sha256:a1b2c3d", Reference: "org/api:v2", Size: "245MB"},
+		{ID: "sha256:e91b33c", Reference: "portainer-ce:latest", Size: "214MB"},
+		{ID: "sha256:9f8e7d6", Reference: "reverse-proxy:latest", Size: "187MB"},
+		{ID: "sha256:6d0a77f", Reference: "wg-easy:14", Size: "98.4MB"},
+	}
+
+	rows := make([]Row, len(images))
+	for i, img := range images {
+		rows[i] = Row{Image: img}
+	}
+	sum := ComputeDiskSummary(rows)
+	if sum.TotalImages != 9 || sum.UniqueImages != 7 || sum.SharedIDCount != 2 {
+		t.Fatalf("unexpected DiskSummary counts: %+v", sum)
+	}
+	wantTotal := "Total: 9 images (7 unique) · 1.28GB on disk (* 432MB shared across 2 image IDs)"
+	if got := FormatBottomTotal(images); got != wantTotal {
+		t.Errorf("FormatBottomTotal = %q, want %q", got, wantTotal)
+	}
+
+	// Empty IDs must never be deduplicated together.
+	emptyIDs := []runtime.LocalImage{
+		{Reference: "a:1", Size: "100MB"},
+		{Reference: "b:1", Size: "200MB"},
+	}
+	if got := FormatBottomTotal(emptyIDs); got != "Total: 2 images · 300MB on disk" {
+		t.Errorf("FormatBottomTotal(emptyIDs) = %q, want %q", got, "Total: 2 images · 300MB on disk")
+	}
+
+	// Detail panel displays Shared ID when highlighted image shares ID.
+	m := NewModel(context.Background(), Options{Runtime: &fakeRuntime{}, Checker: &fakeChecker{}})
+	m.state = stateReady
+	m.rows = []Row{
+		{
+			Image:  runtime.LocalImage{ID: "sha256:a1b2c3d9999", Reference: "api:dev", Tag: "dev", Size: "245MB"},
+			Result: registry.CheckResult{Reference: "api:dev", CurrentTag: "dev", LatestTag: "dev", NewReference: "api:dev", CurrentDigest: "sha256:a1b2c3d9999", RemoteDigest: "sha256:c8f40129999", Kind: semver.UpdateDigest},
+		},
+		{
+			Image:  runtime.LocalImage{ID: "sha256:a1b2c3d9999", Reference: "org/api:v2", Tag: "v2", Size: "245MB"},
+			Result: registry.CheckResult{Reference: "org/api:v2", CurrentTag: "v2", LatestTag: "v2", Kind: semver.UpdateNone},
+		},
+	}
+	view := stripANSI(m.View().Content)
+	if !strings.Contains(view, "Shared ID: sha256:a1b2c3d (also tagged as org/api:v2)") {
+		t.Errorf("detail panel missing Shared ID info:\n%s", view)
+	}
+	if !strings.Contains(view, "2 images (1 unique)") {
+		t.Errorf("header/bottom missing unique count:\n%s", view)
+	}
+}
+
+func TestRenderLinksRailsCrossingAndOverflow(t *testing.T) {
+	// Overlapping 2-track + 3-member span + 3rd overflow group.
+	input := []LinkRow{
+		{ImageName: "api", ImageID: "sha256:a1b2c3d"},           // group 0 (track 0) start
+		{ImageName: "base-nginx", ImageID: "sha256:9f8e7d6"},    // group 1 (track 1) start -> crosses track 0 (┼─╮)
+		{ImageName: "cache", ImageID: "sha256:7f3a11c"},         // group 2 (overflow) -> ≡ 7f3a
+		{ImageName: "api-staging", ImageID: "sha256:a1b2c3d"},   // group 0 middle -> ──┤ │
+		{ImageName: "immich-server", ImageID: "sha256:8c4e19b"}, // unique -> │ │
+		{ImageName: "org/api", ImageID: "sha256:a1b2c3d"},       // group 0 end -> ──╯ │
+		{ImageName: "redis", ImageID: "sha256:7f3a11c"},         // group 2 (overflow) -> ≡ 7f3a
+		{ImageName: "reverse-proxy", ImageID: "sha256:9f8e7d6"}, // group 1 end -> ────╯
+	}
+
+	res := RenderLinks(input)
+	if len(res.ImageCells) != len(input) || len(res.IsDuplicate) != len(input) {
+		t.Fatalf("unexpected result lengths: cells=%d dup=%d", len(res.ImageCells), len(res.IsDuplicate))
+	}
+
+	wantDup := []bool{false, false, false, true, false, true, true, true}
+	if !reflect.DeepEqual(res.IsDuplicate, wantDup) {
+		t.Errorf("IsDuplicate = %v, want %v", res.IsDuplicate, wantDup)
+	}
+
+	expectedWidth := lipgloss.Width(res.ImageCells[0])
+	plain := make([]string, len(res.ImageCells))
+	for i, cell := range res.ImageCells {
+		if w := lipgloss.Width(cell); w != expectedWidth {
+			t.Errorf("row %d cell %q width = %d, want uniform %d", i, stripANSI(cell), w, expectedWidth)
+		}
+		plain[i] = stripANSI(cell)
+		if !strings.HasPrefix(plain[i], input[i].ImageName) {
+			t.Errorf("row %d not flush-left: %q", i, plain[i])
+		}
+	}
+
+	if !strings.Contains(plain[0], "──╮") {
+		t.Errorf("row 0 expected top connector ──╮, got %q", plain[0])
+	}
+	if !strings.Contains(plain[1], "──┼─╮") {
+		t.Errorf("row 1 expected crossing ──┼─╮, got %q", plain[1])
+	}
+	if !strings.Contains(plain[2], "≡ 7f3a") || !strings.Contains(plain[2], "│ │") {
+		t.Errorf("row 2 expected overflow badge and │ │, got %q", plain[2])
+	}
+	if !strings.Contains(plain[3], "──┤ │") {
+		t.Errorf("row 3 expected middle connector ──┤ │, got %q", plain[3])
+	}
+	if !strings.Contains(plain[4], "│ │") {
+		t.Errorf("row 4 expected passing tracks │ │, got %q", plain[4])
+	}
+	if !strings.Contains(plain[5], "──╯ │") {
+		t.Errorf("row 5 expected end connector ──╯ │, got %q", plain[5])
+	}
+	if !strings.Contains(plain[6], "≡ 7f3a") || !strings.HasSuffix(plain[6], "  │") {
+		t.Errorf("row 6 expected overflow badge and track 1 │, got %q", plain[6])
+	}
+	if !strings.Contains(plain[7], "────╯") {
+		t.Errorf("row 7 expected outer end ────╯, got %q", plain[7])
+	}
+
+	// Verify RenderTableAt marks duplicate SIZE with * and keeps SIZE right-aligned.
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	entries := []CheckEntry{
+		{
+			Image:  runtime.LocalImage{ID: "sha256:a1b2c3d", Reference: "api:dev", Tag: "dev", Size: "245MB", Created: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{Reference: "api:dev", CurrentTag: "dev", LatestTag: "dev", RemoteDigest: "sha256:c8f4012", Kind: semver.UpdateDigest},
+		},
+		{
+			Image:  runtime.LocalImage{ID: "sha256:9f8e7d6", Reference: "base-nginx:1.25", Tag: "1.25", Size: "187MB", Created: now.Add(-4 * 24 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{Reference: "base-nginx:1.25", CurrentTag: "1.25", LatestTag: "1.27", Kind: semver.UpdateMinor},
+		},
+		{
+			Image:  runtime.LocalImage{ID: "sha256:a1b2c3d", Reference: "org/api:v2", Tag: "v2", Size: "245MB", Created: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{Reference: "org/api:v2", CurrentTag: "v2", LatestTag: "v2", Kind: semver.UpdateNone},
+		},
+		{
+			Image:  runtime.LocalImage{ID: "sha256:9f8e7d6", Reference: "reverse-proxy:latest", Tag: "latest", Size: "187MB", Created: now.Add(-4 * 24 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{Reference: "reverse-proxy:latest", CurrentTag: "latest", LatestTag: "latest", RemoteDigest: "sha256:b3a910e", Kind: semver.UpdateDigest},
+		},
+	}
+	rendered := RenderTableAt(entries, false, now)
+	assertColumnRightAligned(t, rendered, 1, []string{"245MB", "187MB", "245MB*", "187MB*"})
+}
+
+func TestGroupByHashToggle(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	rt := &fakeRuntime{
+		kind: runtime.KindDocker,
+		images: []runtime.LocalImage{
+			{ID: "sha256:3f2c1a0", Reference: "alpine:3.20", Tag: "3.20", Size: "7.8MB"},
+			{ID: "sha256:a1b2c3d", Reference: "api:dev", Tag: "dev", Size: "245MB"},
+			{ID: "sha256:9f8e7d6", Reference: "base-nginx:1.25", Tag: "1.25", Size: "187MB"},
+			{ID: "sha256:a1b2c3d", Reference: "org/api:v2", Tag: "v2", Size: "245MB"},
+			{ID: "sha256:9f8e7d6", Reference: "reverse-proxy:latest", Tag: "latest", Size: "187MB"},
+		},
+	}
+	checker := &fakeChecker{
+		results: []registry.CheckResult{
+			{Reference: "alpine:3.20", CurrentTag: "3.20", LatestTag: "3.21", NewReference: "alpine:3.21", Kind: semver.UpdateMinor},
+			{Reference: "api:dev", CurrentTag: "dev", LatestTag: "dev", NewReference: "api:dev", RemoteDigest: "sha256:c8f4012", Kind: semver.UpdateDigest},
+			{Reference: "base-nginx:1.25", CurrentTag: "1.25", LatestTag: "1.27", NewReference: "base-nginx:1.27", Kind: semver.UpdateMinor},
+			{Reference: "org/api:v2", CurrentTag: "v2", LatestTag: "v2", Kind: semver.UpdateNone},
+			{Reference: "reverse-proxy:latest", CurrentTag: "latest", LatestTag: "latest", NewReference: "reverse-proxy:latest", CurrentDigest: "sha256:9f8e7d6", RemoteDigest: "sha256:b3a910e", Kind: semver.UpdateDigest},
+		},
+	}
+
+	m := NewModel(context.Background(), Options{Runtime: rt, Checker: checker, Icons: false, Now: func() time.Time { return now }})
+	m, _ = drainCmd(m, m.Init())
+
+	readyView := stripANSI(m.View().Content)
+	if !strings.Contains(readyView, "[g] group") {
+		t.Fatalf("footer help missing [g] group:\n%s", readyView)
+	}
+	// Naturally sorted initially: alpine (0), api (1), base-nginx (2), org/api (3), reverse-proxy (4).
+	if !strings.Contains(readyView, "─┼─") {
+		t.Fatalf("expected rail crossing ─┼─ before grouping:\n%s", readyView)
+	}
+
+	// Move cursor to reverse-proxy (row 4) and select it.
+	for range 4 {
+		next, _ := m.Update(keyRune('j'))
+		m = next.(Model)
+	}
+	next, _ := m.Update(keySpecial(tea.KeySpace))
+	m = next.(Model)
+	if m.rows[m.cursor].Image.Reference != "reverse-proxy:latest" || !m.selected[m.cursor] {
+		t.Fatalf("expected cursor/selection on reverse-proxy:latest before toggle")
+	}
+
+	// Press 'g' to group by hash: alpine, api, org/api, base-nginx, reverse-proxy.
+	next, _ = m.Update(keyRune('g'))
+	m = next.(Model)
+	if !m.groupByHash {
+		t.Fatalf("expected groupByHash = true")
+	}
+	gotOrder := make([]string, len(m.rows))
+	for i, r := range m.rows {
+		gotOrder[i] = r.Image.Reference
+	}
+	wantGrouped := []string{"alpine:3.20", "api:dev", "org/api:v2", "base-nginx:1.25", "reverse-proxy:latest"}
+	if !reflect.DeepEqual(gotOrder, wantGrouped) {
+		t.Fatalf("grouped order = %v, want %v", gotOrder, wantGrouped)
+	}
+	// Cursor and selection must stay on reverse-proxy:latest (now index 4).
+	if m.rows[m.cursor].Image.Reference != "reverse-proxy:latest" || !m.selected[m.cursor] {
+		t.Fatalf("expected cursor & selection preserved on reverse-proxy:latest, cursor=%d selected=%v", m.cursor, m.selected)
+	}
+	groupedView := stripANSI(m.View().Content)
+	_, groupedRows := tableHeaderAndDataRows(groupedView)
+	for i, row := range groupedRows {
+		if strings.Contains(row[1], "┼") {
+			t.Errorf("grouped mode row %d IMAGE cell %q should have zero crossings:\n%s", i, row[1], groupedView)
+		}
+	}
+
+	// Press 'g' again to restore natural order.
+	next, _ = m.Update(keyRune('g'))
+	m = next.(Model)
+	if m.groupByHash {
+		t.Fatalf("expected groupByHash = false")
+	}
+	for i, r := range m.rows {
+		gotOrder[i] = r.Image.Reference
+	}
+	wantNatural := []string{"alpine:3.20", "api:dev", "base-nginx:1.25", "org/api:v2", "reverse-proxy:latest"}
+	if !reflect.DeepEqual(gotOrder, wantNatural) {
+		t.Fatalf("restored natural order = %v, want %v", gotOrder, wantNatural)
+	}
+}
+
+func TestPullProgressStreamingAndBar(t *testing.T) {
+	rt := &fakeRuntime{
+		kind: runtime.KindDocker,
+		images: []runtime.LocalImage{
+			{Reference: "app:1.0.0", Tag: "1.0.0"},
+			{Reference: "db:2.0.0", Tag: "2.0.0"},
+		},
+		pullProgressFn: func(_ context.Context, ref string, onProgress func(runtime.PullProgress)) error {
+			if onProgress != nil {
+				onProgress(runtime.PullProgress{
+					ImageRef:          ref,
+					LayerID:           "a1b2c3d4",
+					Status:            "Downloading",
+					LayerCurrentBytes: 50_000_000,
+					LayerTotalBytes:   100_000_000,
+					TotalDownloaded:   50_000_000,
+					TotalBytes:        100_000_000,
+					LayersDone:        1,
+					LayersTotal:       2,
+				})
+			}
+			return nil
+		},
+	}
+	checker := &fakeChecker{
+		results: []registry.CheckResult{
+			{Reference: "app:1.0.0", CurrentTag: "1.0.0", LatestTag: "1.0.1", NewReference: "app:1.0.1", Kind: semver.UpdatePatch},
+			{Reference: "db:2.0.0", CurrentTag: "2.0.0", LatestTag: "2.1.0", NewReference: "db:2.1.0", Kind: semver.UpdateMinor},
+		},
+	}
+
+	m := NewModel(context.Background(), Options{Runtime: rt, Checker: checker, Icons: false})
+	m, _ = drainCmd(m, m.Init())
+
+	// Select all and confirm pull.
+	next, _ := m.Update(keyRune('a'))
+	m = next.(Model)
+	next, _ = m.Update(keySpecial(tea.KeyEnter))
+	m = next.(Model)
+	next, cmd := m.Update(keySpecial(tea.KeyEnter))
+	m = next.(Model)
+
+	// Step through stream setup & first progress event before completion to inspect live progress bar view.
+	// Confirm view renders bar & layer info via direct pullProgressMsg update as well.
+	next, _ = m.Update(pullProgressMsg{
+		pos:    0,
+		rowIdx: 0,
+		progress: runtime.PullProgress{
+			ImageRef:          "app:1.0.1",
+			LayerID:           "deadbeef",
+			Status:            "Downloading",
+			LayerCurrentBytes: 25_000_000,
+			LayerTotalBytes:   50_000_000,
+			TotalDownloaded:   50_000_000,
+			TotalBytes:        100_000_000,
+			LayersDone:        1,
+			LayersTotal:       2,
+		},
+	})
+	m = next.(Model)
+
+	updatingView := stripANSI(m.View().Content)
+	for _, want := range []string{
+		"Pulling app:1.0.1 (1/2)...",
+		"50%",
+		"50MB / 100MB",
+		"Layer deadbeef: 25MB / 50MB · 1/2 layers done",
+		"Pulling...",
+		"Pending",
+	} {
+		if !strings.Contains(updatingView, want) {
+			t.Errorf("updating view missing %q:\n%s", want, updatingView)
+		}
+	}
+
+	// Test TotalBytes == 0 fallback (layer ratio).
+	next, _ = m.Update(pullProgressMsg{
+		pos:    0,
+		rowIdx: 0,
+		progress: runtime.PullProgress{
+			ImageRef:    "app:1.0.1",
+			LayerID:     "cafebabe",
+			Status:      "Extracting",
+			LayersDone:  2,
+			LayersTotal: 4,
+		},
+	})
+	m = next.(Model)
+	fallbackView := stripANSI(m.View().Content)
+	for _, want := range []string{
+		"50%",
+		"2/4 layers",
+		"Layer cafebabe: Extracting · 2/4 layers done",
+	} {
+		if !strings.Contains(fallbackView, want) {
+			t.Errorf("updating fallback view missing %q:\n%s", want, fallbackView)
+		}
+	}
+
+	// Drain full pull stream to completion and verify both images pulled via PullImageWithProgress.
+	m, seen := drainCmd(m, cmd)
+	if m.state != stateDone {
+		t.Fatalf("state = %v, want stateDone", m.state)
+	}
+	sawProgressMsg := false
+	for _, msg := range seen {
+		if _, ok := msg.(pullProgressMsg); ok {
+			sawProgressMsg = true
+			break
+		}
+	}
+	if !sawProgressMsg {
+		t.Errorf("expected pullProgressMsg to be emitted from PullImageWithProgress stream")
+	}
+	wantPulled := []string{"app:1.0.1", "db:2.1.0"}
+	if got := rt.PulledRefs(); !reflect.DeepEqual(got, wantPulled) {
+		t.Errorf("pulled = %v, want %v", got, wantPulled)
+	}
 }

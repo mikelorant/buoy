@@ -163,12 +163,12 @@ func TestCheckSubcommandTableAndJSON(t *testing.T) {
 		t.Fatalf("check Execute() error = %v", err)
 	}
 	tableOut := tableBuf.String()
-	for _, want := range []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "3 days ago", "Major", "redis", "130MB", "45 minutes ago", "Up to date"} {
+	for _, want := range []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "3 days ago", "Major", "redis", "130MB", "45 minutes ago", "Up to date", "Total: 2 images · 1.23GB on disk"} {
 		if !strings.Contains(tableOut, want) {
 			t.Errorf("check table output missing %q:\n%s", want, tableOut)
 		}
 	}
-	wantCols := []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"}
+	wantCols := []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"}
 	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 	var headerCols []string
 	for _, line := range strings.Split(ansiRe.ReplaceAllString(tableOut, ""), "\n") {
@@ -292,5 +292,52 @@ func TestCheckSubcommandErrors(t *testing.T) {
 	cmdBadConcurrency.SetArgs([]string{"check", "--concurrency", "0"})
 	if err := cmdBadConcurrency.Execute(); err == nil || !strings.Contains(err.Error(), "concurrency") {
 		t.Fatalf("expected concurrency error, got %v", err)
+	}
+}
+
+func TestCheckSubcommandSharedHashesAndTotals(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	deps := cliDeps{
+		detectRuntime: func(_ context.Context, _ runtime.RuntimeKind) (runtime.Runtime, error) {
+			return &stubRuntime{
+				kind: runtime.KindDocker,
+				images: []runtime.LocalImage{
+					{ID: "sha256:a1b2c3d0000", Reference: "api:dev", Tag: "dev", Size: "245MB", Created: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339)},
+					{ID: "sha256:a1b2c3d0000", Reference: "org/api:v2", Tag: "v2", Size: "245MB", Created: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339)},
+					{ID: "sha256:3f2c1a00000", Reference: "alpine:3.20", Tag: "3.20", Size: "7.8MB", Created: now.Add(-21 * 24 * time.Hour).Format(time.RFC3339)},
+				},
+			}, nil
+		},
+		newChecker: func() tui.ImageChecker {
+			return &stubChecker{
+				results: []registry.CheckResult{
+					{Reference: "api:dev", CurrentTag: "dev", LatestTag: "dev", RemoteDigest: "sha256:c8f40120000", NewReference: "api:dev", Kind: semver.UpdateDigest},
+					{Reference: "org/api:v2", CurrentTag: "v2", LatestTag: "v2", Kind: semver.UpdateNone},
+					{Reference: "alpine:3.20", CurrentTag: "3.20", LatestTag: "3.21", NewReference: "alpine:3.21", Kind: semver.UpdateMinor},
+				},
+			}
+		},
+		now: func() time.Time { return now },
+	}
+
+	var buf bytes.Buffer
+	cmd := newRootCmdWithDeps(deps)
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"check", "--icons=false"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("check Execute() error = %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"TAG",
+		"@c8f4012",
+		"245MB*",
+		"╮",
+		"╯",
+		"Total: 3 images (2 unique) · 253MB on disk (* 245MB shared across 1 image IDs)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("check output missing %q:\n%s", want, out)
+		}
 	}
 }

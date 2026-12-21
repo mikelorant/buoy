@@ -5,13 +5,14 @@ import (
 )
 
 var (
-	colorBlue  = lipgloss.Color("4") // ANSI 34
-	colorYellow = lipgloss.Color("3") // ANSI 33
-	colorRed   = lipgloss.Color("1") // ANSI 31
-	colorGreen = lipgloss.Color("2") // ANSI 32
-	colorGray  = lipgloss.Color("8") // ANSI 90
-	colorCyan  = lipgloss.Color("6") // ANSI 36
-	colorWhite = lipgloss.Color("7") // ANSI 37
+	colorBlue    = lipgloss.Color("4") // ANSI 34
+	colorYellow  = lipgloss.Color("3") // ANSI 33
+	colorRed     = lipgloss.Color("1") // ANSI 31
+	colorGreen   = lipgloss.Color("2") // ANSI 32
+	colorGray    = lipgloss.Color("8") // ANSI 90
+	colorCyan    = lipgloss.Color("6") // ANSI 36
+	colorMagenta = lipgloss.Color("5") // ANSI 35
+	colorWhite   = lipgloss.Color("7") // ANSI 37
 
 	styleStatusBlue  = lipgloss.NewStyle().Foreground(colorBlue)
 	styleStatusYellow = lipgloss.NewStyle().Foreground(colorYellow)
