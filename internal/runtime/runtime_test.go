@@ -2,8 +2,16 @@ package runtime
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -601,5 +609,374 @@ func TestRecreateContainerRenameFailureRestartsOriginal(t *testing.T) {
 	}
 	if _, started := runner.callWithPrefix("docker start c1"); !started {
 		t.Errorf("original container was not restarted; calls: %v", runner.calls)
+	}
+}
+
+func TestParseDockerPullStream(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"status":"Pulling from library/nextcloud","id":"26"}`,
+		`{"status":"Pulling fs layer","id":"aaa111"}`,
+		`{"status":"Pulling fs layer","id":"bbb222"}`,
+		`{"status":"Downloading","id":"aaa111","progressDetail":{"current":400,"total":1000}}`,
+		`{"status":"Downloading","id":"bbb222","progressDetail":{"current":250,"total":500}}`,
+		`{"status":"Verifying Checksum","id":"bbb222"}`,
+		`{"status":"Download complete","id":"aaa111"}`,
+		`{"status":"Extracting","id":"aaa111","progressDetail":{"current":100,"total":1000}}`,
+		`{"status":"Pull complete","id":"aaa111"}`,
+		`{"status":"Already exists","id":"ccc333"}`,
+		`{"status":"Status: Downloaded newer image for nextcloud:26"}`,
+	}, "\n")
+
+	var events []PullProgress
+	err := parseDockerPullStream(strings.NewReader(stream), "nextcloud:26", func(p PullProgress) {
+		events = append(events, p)
+	})
+	if err != nil {
+		t.Fatalf("parseDockerPullStream() unexpected error: %v", err)
+	}
+
+	want := []PullProgress{
+		{ImageRef: "nextcloud:26", LayerID: "26", Status: "Pulling from library/nextcloud"},
+		{ImageRef: "nextcloud:26", LayerID: "aaa111", Status: "Pulling fs layer", LayersTotal: 1},
+		{ImageRef: "nextcloud:26", LayerID: "bbb222", Status: "Pulling fs layer", LayersTotal: 2},
+		{ImageRef: "nextcloud:26", LayerID: "aaa111", Status: "Downloading", LayerCurrentBytes: 400, LayerTotalBytes: 1000, TotalDownloaded: 400, TotalBytes: 1000, LayersTotal: 2},
+		{ImageRef: "nextcloud:26", LayerID: "bbb222", Status: "Downloading", LayerCurrentBytes: 250, LayerTotalBytes: 500, TotalDownloaded: 650, TotalBytes: 1500, LayersTotal: 2},
+		{ImageRef: "nextcloud:26", LayerID: "bbb222", Status: "Verifying Checksum", LayerCurrentBytes: 500, LayerTotalBytes: 500, TotalDownloaded: 900, TotalBytes: 1500, LayersDone: 1, LayersTotal: 2},
+		{ImageRef: "nextcloud:26", LayerID: "aaa111", Status: "Download complete", LayerCurrentBytes: 1000, LayerTotalBytes: 1000, TotalDownloaded: 1500, TotalBytes: 1500, LayersDone: 2, LayersTotal: 2},
+		{ImageRef: "nextcloud:26", LayerID: "aaa111", Status: "Extracting", LayerCurrentBytes: 1000, LayerTotalBytes: 1000, TotalDownloaded: 1500, TotalBytes: 1500, LayersDone: 2, LayersTotal: 2},
+		{ImageRef: "nextcloud:26", LayerID: "aaa111", Status: "Pull complete", LayerCurrentBytes: 1000, LayerTotalBytes: 1000, TotalDownloaded: 1500, TotalBytes: 1500, LayersDone: 2, LayersTotal: 2},
+		{ImageRef: "nextcloud:26", LayerID: "ccc333", Status: "Already exists", TotalDownloaded: 1500, TotalBytes: 1500, LayersDone: 3, LayersTotal: 3},
+		{ImageRef: "nextcloud:26", Status: "Status: Downloaded newer image for nextcloud:26", TotalDownloaded: 1500, TotalBytes: 1500, LayersDone: 3, LayersTotal: 3},
+	}
+
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events =\n%+v\nwant\n%+v", events, want)
+	}
+}
+
+func TestParseDockerPullStreamErrors(t *testing.T) {
+	t.Run("error field", func(t *testing.T) {
+		stream := `{"status":"Pulling from library/nope","id":"1"}
+{"errorDetail":{"message":"manifest unknown"},"error":"manifest for nope:1 not found"}`
+		err := parseDockerPullStream(strings.NewReader(stream), "nope:1", nil)
+		if err == nil || !strings.Contains(err.Error(), "manifest for nope:1 not found") {
+			t.Fatalf("error = %v, want manifest not found", err)
+		}
+	})
+
+	t.Run("errorDetail message only", func(t *testing.T) {
+		stream := `{"errorDetail":{"message":"unauthorized: authentication required"}}`
+		err := parseDockerPullStream(strings.NewReader(stream), "priv/img:1", nil)
+		if err == nil || !strings.Contains(err.Error(), "unauthorized") {
+			t.Fatalf("error = %v, want unauthorized", err)
+		}
+	})
+
+	t.Run("invalid json", func(t *testing.T) {
+		err := parseDockerPullStream(strings.NewReader("{bad"), "img:1", nil)
+		if err == nil {
+			t.Fatal("expected decode error")
+		}
+	})
+}
+
+func TestParseCLIPullLineDocker(t *testing.T) {
+	var events []PullProgress
+	tracker := newPullProgressTracker("nginx:1.27", func(p PullProgress) {
+		events = append(events, p)
+	})
+
+	lines := []string{
+		"1.27: Pulling from library/nginx",
+		"abc111: Pulling fs layer",
+		"def222: Already exists",
+		"abc111: Downloading [=====>                                             ]  1.5MB/3MB",
+		"abc111: Download complete",
+		"abc111: Extracting [==================================================>]     3MB/3MB",
+		"abc111: Pull complete",
+		"Digest: sha256:deadbeef",
+	}
+	for _, line := range lines {
+		tracker.parseCLIPullLine(line)
+	}
+
+	if len(events) != len(lines) {
+		t.Fatalf("got %d events, want %d: %+v", len(events), len(lines), events)
+	}
+
+	// Downloading 1.5MB/3MB
+	dl := events[3]
+	if dl.LayerID != "abc111" || dl.Status != "Downloading" {
+		t.Errorf("dl = %+v", dl)
+	}
+	if dl.LayerCurrentBytes != 1_500_000 || dl.LayerTotalBytes != 3_000_000 {
+		t.Errorf("dl bytes = %d/%d, want 1500000/3000000", dl.LayerCurrentBytes, dl.LayerTotalBytes)
+	}
+	if dl.LayersDone != 1 || dl.LayersTotal != 2 {
+		t.Errorf("dl layers = %d/%d, want 1/2", dl.LayersDone, dl.LayersTotal)
+	}
+
+	// Download complete sets current=total and increments LayersDone
+	dc := events[4]
+	if dc.LayerCurrentBytes != 3_000_000 || dc.TotalDownloaded != 3_000_000 || dc.LayersDone != 2 || dc.LayersTotal != 2 {
+		t.Errorf("download complete = %+v", dc)
+	}
+
+	// Final digest event keeps layer totals intact
+	last := events[len(events)-1]
+	if last.LayersDone != 2 || last.LayersTotal != 2 || last.TotalDownloaded != 3_000_000 || last.TotalBytes != 3_000_000 {
+		t.Errorf("last = %+v", last)
+	}
+}
+
+func TestParseCLIPullLinePodman(t *testing.T) {
+	var events []PullProgress
+	tracker := newPullProgressTracker("ghcr.io/org/app:v2", func(p PullProgress) {
+		events = append(events, p)
+	})
+
+	lines := []string{
+		"Trying to pull ghcr.io/org/app:v2...",
+		"Getting image source signatures",
+		"Copying blob aaa111 [--------------------------------------] 0.0b / 10MiB",
+		"Copying blob aaa111 1.2 MiB / 10 MiB",
+		"Copying blob bbb222 skipped: already exists",
+		"Copying blob aaa111 done",
+		"Copying config ccc333 done",
+	}
+	for _, line := range lines {
+		tracker.parseCLIPullLine(line)
+	}
+
+	if len(events) != 4 {
+		t.Fatalf("got %d blob events, want 4: %+v", len(events), events)
+	}
+
+	const mib = 1024 * 1024
+	if events[1].LayerID != "aaa111" || events[1].LayerCurrentBytes != 1258291 || events[1].LayerTotalBytes != 10*mib {
+		t.Errorf("podman progress = %+v", events[1])
+	}
+	if events[2].LayerID != "bbb222" || events[2].LayersDone != 1 || events[2].LayersTotal != 2 {
+		t.Errorf("podman skipped = %+v", events[2])
+	}
+	doneEv := events[3]
+	if doneEv.LayerID != "aaa111" || doneEv.Status != "done" ||
+		doneEv.LayerCurrentBytes != 10*mib || doneEv.TotalDownloaded != 10*mib ||
+		doneEv.LayersDone != 2 || doneEv.LayersTotal != 2 {
+		t.Errorf("podman done = %+v", doneEv)
+	}
+}
+
+type fakeStreamingRunner struct {
+	fakeRunner
+	streamLines []string
+	streamErr   error
+	streamCalls []string
+}
+
+func (f *fakeStreamingRunner) Stream(_ context.Context, onLine func(string), name string, args ...string) error {
+	line := strings.Join(append([]string{name}, args...), " ")
+	f.streamCalls = append(f.streamCalls, line)
+	for _, l := range f.streamLines {
+		if onLine != nil {
+			onLine(l)
+		}
+	}
+	return f.streamErr
+}
+
+func TestPullImageWithProgressFakeRunnerFallback(t *testing.T) {
+	t.Run("non-streaming runner falls back to Run", func(t *testing.T) {
+		rt, runner := newTestRuntime(KindDocker, map[string]fakeResponse{"docker pull alpine:3.20": {}})
+		var called bool
+		err := rt.PullImageWithProgress(context.Background(), "alpine:3.20", func(PullProgress) {
+			called = true
+		})
+		if err != nil {
+			t.Fatalf("PullImageWithProgress() error: %v", err)
+		}
+		if called {
+			t.Error("expected no progress callbacks from plain fakeRunner")
+		}
+		if len(runner.calls) != 1 || runner.calls[0] != "docker pull alpine:3.20" {
+			t.Errorf("calls = %v", runner.calls)
+		}
+	})
+
+	t.Run("nil callback uses Run even when StreamingRunner is available", func(t *testing.T) {
+		sr := &fakeStreamingRunner{
+			fakeRunner: fakeRunner{responses: map[string]fakeResponse{"podman pull alpine:3.20": {}}},
+			streamLines: []string{
+				"Copying blob a1 done",
+			},
+		}
+		rt := newCLIRuntime(KindPodman, sr)
+		if err := rt.PullImageWithProgress(context.Background(), "alpine:3.20", nil); err != nil {
+			t.Fatalf("PullImageWithProgress() error: %v", err)
+		}
+		if len(sr.calls) != 1 || len(sr.streamCalls) != 0 {
+			t.Errorf("expected Run only; run=%v stream=%v", sr.calls, sr.streamCalls)
+		}
+	})
+}
+
+func TestPullImageWithProgressDockerSocketAndFallbacks(t *testing.T) {
+	t.Run("dockerPullStream succeeds", func(t *testing.T) {
+		sr := &fakeStreamingRunner{}
+		rt := newCLIRuntime(KindDocker, sr)
+		rt.dockerPullStream = func(_ context.Context, ref string) (io.ReadCloser, error) {
+			if ref != "redis:7" {
+				t.Errorf("ref = %q, want redis:7", ref)
+			}
+			ndjson := `{"status":"Pulling fs layer","id":"l1"}
+{"status":"Downloading","id":"l1","progressDetail":{"current":100,"total":200}}
+{"status":"Pull complete","id":"l1"}
+`
+			return io.NopCloser(strings.NewReader(ndjson)), nil
+		}
+
+		var got []PullProgress
+		if err := rt.PullImageWithProgress(context.Background(), "redis:7", func(p PullProgress) {
+			got = append(got, p)
+		}); err != nil {
+			t.Fatalf("PullImageWithProgress() error: %v", err)
+		}
+		if len(sr.streamCalls) != 0 {
+			t.Errorf("expected socket path without CLI fallback, got streamCalls=%v", sr.streamCalls)
+		}
+		if len(got) != 3 || got[2].LayersDone != 1 || got[2].TotalDownloaded != 200 {
+			t.Errorf("progress = %+v", got)
+		}
+	})
+
+	t.Run("dockerPullStream error before streaming falls back to CLI StreamingRunner", func(t *testing.T) {
+		sr := &fakeStreamingRunner{
+			streamLines: []string{
+				"l1: Pulling fs layer",
+				"l1: Pull complete",
+			},
+		}
+		rt := newCLIRuntime(KindDocker, sr)
+		rt.dockerPullStream = func(context.Context, string) (io.ReadCloser, error) {
+			return nil, errors.New("status 401")
+		}
+
+		var got []PullProgress
+		if err := rt.PullImageWithProgress(context.Background(), "ghcr.io/org/priv:1", func(p PullProgress) {
+			got = append(got, p)
+		}); err != nil {
+			t.Fatalf("PullImageWithProgress() error: %v", err)
+		}
+		if len(sr.streamCalls) != 1 || sr.streamCalls[0] != "docker pull ghcr.io/org/priv:1" {
+			t.Errorf("streamCalls = %v", sr.streamCalls)
+		}
+		if len(got) != 2 || got[1].LayersDone != 1 {
+			t.Errorf("progress = %+v", got)
+		}
+	})
+
+	t.Run("podman uses StreamingRunner", func(t *testing.T) {
+		sr := &fakeStreamingRunner{
+			streamLines: []string{
+				"Copying blob b1 512 B / 1024 B",
+				"Copying blob b1 done",
+			},
+		}
+		rt := newCLIRuntime(KindPodman, sr)
+
+		var got []PullProgress
+		if err := rt.PullImageWithProgress(context.Background(), "alpine:3.20", func(p PullProgress) {
+			got = append(got, p)
+		}); err != nil {
+			t.Fatalf("PullImageWithProgress() error: %v", err)
+		}
+		if len(sr.streamCalls) != 1 || sr.streamCalls[0] != "podman pull alpine:3.20" {
+			t.Errorf("streamCalls = %v", sr.streamCalls)
+		}
+		if len(got) != 2 || got[1].TotalDownloaded != 1024 || got[1].LayersDone != 1 {
+			t.Errorf("progress = %+v", got)
+		}
+	})
+}
+
+func TestOpenDockerPullStreamUnixSocketAndAuth(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "docker-cfg")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON := `{"auths":{"ghcr.io":{"username":"alice","password":"secret","auth":"YWxpY2U6c2VjcmV0"}}}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_CONFIG", cfgDir)
+
+	sockDir, err := os.MkdirTemp("/tmp", "buoy-sock-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "docker.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_HOST", "unix://"+sockPath)
+
+	var gotMethod, gotPath, gotQuery, gotAuth string
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotMethod = r.Method
+			gotPath = r.URL.Path
+			gotQuery = r.URL.RawQuery
+			gotAuth = r.Header.Get("X-Registry-Auth")
+			if r.URL.Query().Get("fromImage") == "ghcr.io/org/forbidden" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintln(w, `{"status":"Pull complete","id":"layer1"}`)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	rc, err := openDockerPullStream(context.Background(), "ghcr.io/org/app:v1")
+	if err != nil {
+		t.Fatalf("openDockerPullStream() error: %v", err)
+	}
+	defer rc.Close()
+
+	if gotMethod != http.MethodPost || gotPath != "/images/create" {
+		t.Errorf("request = %s %s, want POST /images/create", gotMethod, gotPath)
+	}
+	if !strings.Contains(gotQuery, "fromImage=ghcr.io%2Forg%2Fapp") || !strings.Contains(gotQuery, "tag=v1") {
+		t.Errorf("query = %q", gotQuery)
+	}
+	decodedAuth, err := base64.URLEncoding.DecodeString(gotAuth)
+	if err != nil {
+		t.Fatalf("decode X-Registry-Auth %q: %v", gotAuth, err)
+	}
+	var authObj map[string]string
+	if err := json.Unmarshal(decodedAuth, &authObj); err != nil {
+		t.Fatalf("unmarshal X-Registry-Auth: %v", err)
+	}
+	if authObj["username"] != "alice" || authObj["password"] != "secret" || authObj["serveraddress"] != "ghcr.io" {
+		t.Errorf("authObj = %+v", authObj)
+	}
+
+	var events []PullProgress
+	if err := parseDockerPullStream(rc, "ghcr.io/org/app:v1", func(p PullProgress) {
+		events = append(events, p)
+	}); err != nil {
+		t.Fatalf("parseDockerPullStream() error: %v", err)
+	}
+	if len(events) != 1 || events[0].LayersDone != 1 {
+		t.Errorf("events = %+v", events)
+	}
+
+	// 401 returns error before streaming so caller can fall back to CLI.
+	if _, err := openDockerPullStream(context.Background(), "ghcr.io/org/forbidden:1"); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("expected 401 error, got %v", err)
 	}
 }

@@ -1,12 +1,21 @@
 package runtime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,10 +26,11 @@ const noneValue = "<none>"
 
 // cliRuntime drives a Docker-compatible CLI (docker or podman).
 type cliRuntime struct {
-	kind   RuntimeKind
-	bin    string
-	runner CommandRunner
-	now    func() time.Time
+	kind             RuntimeKind
+	bin              string
+	runner           CommandRunner
+	now              func() time.Time
+	dockerPullStream func(ctx context.Context, ref string) (io.ReadCloser, error)
 }
 
 func newCLIRuntime(kind RuntimeKind, runner CommandRunner) *cliRuntime {
@@ -364,8 +374,520 @@ func (r *cliRuntime) ContainersForImage(ctx context.Context, img LocalImage) ([]
 
 // PullImage pulls ref from its registry.
 func (r *cliRuntime) PullImage(ctx context.Context, ref string) error {
+	return r.PullImageWithProgress(ctx, ref, nil)
+}
+
+// PullImageWithProgress pulls ref from its registry and invokes onProgress as
+// layers are downloaded and extracted. When onProgress is nil, it runs a plain
+// `<bin> pull <ref>`.
+func (r *cliRuntime) PullImageWithProgress(ctx context.Context, ref string, onProgress func(PullProgress)) error {
+	if onProgress == nil {
+		_, err := r.run(ctx, "pull", ref)
+		return err
+	}
+
+	if r.kind == KindDocker {
+		streamFn := r.dockerPullStream
+		if streamFn == nil && isDefaultExecRunner(r.runner) {
+			streamFn = openDockerPullStream
+		}
+		if streamFn != nil {
+			rc, err := streamFn(ctx, ref)
+			if err == nil {
+				defer rc.Close()
+				return parseDockerPullStream(rc, ref, onProgress)
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+	}
+
+	if sr, ok := r.runner.(StreamingRunner); ok {
+		tracker := newPullProgressTracker(ref, onProgress)
+		if err := sr.Stream(ctx, tracker.parseCLIPullLine, r.bin, "pull", ref); err != nil {
+			return fmt.Errorf("%s pull %s: %w", r.bin, ref, err)
+		}
+		return nil
+	}
+
 	_, err := r.run(ctx, "pull", ref)
 	return err
+}
+
+func isDefaultExecRunner(r CommandRunner) bool {
+	switch r.(type) {
+	case execCommandRunner, *execCommandRunner:
+		return true
+	default:
+		return false
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Pull progress streaming & parsing
+// ---------------------------------------------------------------------------
+
+type layerState struct {
+	current int64
+	total   int64
+	done    bool
+}
+
+type pullProgressTracker struct {
+	ref        string
+	layers     map[string]*layerState
+	onProgress func(PullProgress)
+}
+
+func newPullProgressTracker(ref string, onProgress func(PullProgress)) *pullProgressTracker {
+	return &pullProgressTracker{
+		ref:        ref,
+		layers:     make(map[string]*layerState),
+		onProgress: onProgress,
+	}
+}
+
+func (t *pullProgressTracker) getOrCreateLayer(id string) *layerState {
+	l, ok := t.layers[id]
+	if !ok {
+		l = &layerState{}
+		t.layers[id] = l
+	}
+	return l
+}
+
+func (t *pullProgressTracker) emit(layerID, status string, layer *layerState) {
+	if t.onProgress == nil {
+		return
+	}
+	var totalDownloaded, totalBytes int64
+	var layersDone int
+	for _, l := range t.layers {
+		totalDownloaded += l.current
+		totalBytes += l.total
+		if l.done {
+			layersDone++
+		}
+	}
+	var layerCurrent, layerTotal int64
+	if layer != nil {
+		layerCurrent = layer.current
+		layerTotal = layer.total
+	}
+	t.onProgress(PullProgress{
+		ImageRef:          t.ref,
+		LayerID:           layerID,
+		Status:            status,
+		LayerCurrentBytes: layerCurrent,
+		LayerTotalBytes:   layerTotal,
+		TotalDownloaded:   totalDownloaded,
+		TotalBytes:        totalBytes,
+		LayersDone:        layersDone,
+		LayersTotal:       len(t.layers),
+	})
+}
+
+type dockerPullEvent struct {
+	Status         string `json:"status"`
+	ID             string `json:"id"`
+	ProgressDetail struct {
+		Current int64 `json:"current"`
+		Total   int64 `json:"total"`
+	} `json:"progressDetail"`
+	Error       string `json:"error"`
+	ErrorDetail struct {
+		Message string `json:"message"`
+	} `json:"errorDetail"`
+}
+
+func parseDockerPullStream(r io.Reader, ref string, onProgress func(PullProgress)) error {
+	tracker := newPullProgressTracker(ref, onProgress)
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var ev dockerPullEvent
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return fmt.Errorf("decode docker pull event: %w", err)
+		}
+		if ev.Error != "" {
+			return errors.New(ev.Error)
+		}
+		if ev.ErrorDetail.Message != "" {
+			return errors.New(ev.ErrorDetail.Message)
+		}
+		if ev.Status == "" && ev.ID == "" {
+			continue
+		}
+
+		// "Pulling from <repo>" uses id for the tag rather than a layer.
+		if ev.ID == "" || strings.HasPrefix(ev.Status, "Pulling from ") {
+			tracker.emit(ev.ID, ev.Status, nil)
+			continue
+		}
+
+		layer := tracker.getOrCreateLayer(ev.ID)
+		if !layer.done {
+			if ev.ProgressDetail.Total > 0 {
+				layer.total = ev.ProgressDetail.Total
+			}
+			if ev.ProgressDetail.Current > 0 {
+				layer.current = ev.ProgressDetail.Current
+			}
+		}
+		if isDockerLayerDoneStatus(ev.Status) {
+			layer.done = true
+			if layer.total > 0 {
+				layer.current = layer.total
+			}
+		}
+		tracker.emit(ev.ID, ev.Status, layer)
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read docker pull stream: %w", err)
+	}
+	return nil
+}
+
+func isDockerLayerDoneStatus(status string) bool {
+	switch status {
+	case "Download complete", "Pull complete", "Already exists", "Verifying Checksum":
+		return true
+	default:
+		return false
+	}
+}
+
+var (
+	ansiCSIRegex    = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+	bracketBarRegex = regexp.MustCompile(`\[[^\]]*\]`)
+	bytePairRegex   = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*([kmgt]?i?b?)\s*/\s*(\d+(?:\.\d+)?)\s*([kmgt]?i?b?)`)
+)
+
+func (t *pullProgressTracker) parseCLIPullLine(line string) {
+	line = ansiCSIRegex.ReplaceAllString(line, "")
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+
+	// Podman: "Copying blob <id> ..."
+	if strings.HasPrefix(line, "Copying blob ") {
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "Copying blob "))
+		fields := strings.Fields(rest)
+		if len(fields) == 0 {
+			return
+		}
+		id := fields[0]
+		tail := strings.TrimSpace(strings.TrimPrefix(rest, id))
+		layer := t.getOrCreateLayer(id)
+
+		if cur, tot, ok := parseBytePair(tail); ok && !layer.done {
+			layer.current = cur
+			layer.total = tot
+		}
+		status := "Copying blob"
+		switch {
+		case isPodmanBlobSkipped(tail):
+			status = "Already exists"
+			layer.done = true
+			if layer.total > 0 {
+				layer.current = layer.total
+			}
+		case isPodmanBlobDone(tail):
+			status = "done"
+			layer.done = true
+			if layer.total > 0 {
+				layer.current = layer.total
+			}
+		}
+		t.emit(id, status, layer)
+		return
+	}
+
+	// Docker CLI: "<id>: <status ...>"
+	idx := strings.Index(line, ": ")
+	if idx <= 0 {
+		return
+	}
+	id := strings.TrimSpace(line[:idx])
+	rest := strings.TrimSpace(line[idx+2:])
+	if id == "" || rest == "" {
+		return
+	}
+	if id == "Digest" || id == "Status" || strings.HasPrefix(rest, "Pulling from ") {
+		t.emit(id, rest, nil)
+		return
+	}
+
+	status, isLayer := parseDockerCLIStatus(rest)
+	if !isLayer {
+		return
+	}
+	layer := t.getOrCreateLayer(id)
+	if status == "Downloading" && !layer.done {
+		if cur, tot, ok := parseBytePair(rest); ok {
+			layer.current = cur
+			layer.total = tot
+		}
+	}
+	if isDockerLayerDoneStatus(status) {
+		layer.done = true
+		if layer.total > 0 {
+			layer.current = layer.total
+		}
+	}
+	t.emit(id, status, layer)
+}
+
+func isPodmanBlobDone(tail string) bool {
+	for _, f := range strings.Fields(tail) {
+		if f == "done" {
+			return true
+		}
+	}
+	return false
+}
+
+func isPodmanBlobSkipped(tail string) bool {
+	lower := strings.ToLower(tail)
+	return strings.Contains(lower, "skipped") || strings.Contains(lower, "already exists")
+}
+
+func parseDockerCLIStatus(rest string) (string, bool) {
+	switch {
+	case rest == "Pulling fs layer",
+		rest == "Waiting",
+		rest == "Verifying Checksum",
+		rest == "Download complete",
+		rest == "Pull complete",
+		rest == "Already exists":
+		return rest, true
+	case strings.HasPrefix(rest, "Downloading"):
+		return "Downloading", true
+	case strings.HasPrefix(rest, "Extracting"):
+		return "Extracting", true
+	default:
+		return "", false
+	}
+}
+
+func parseBytePair(s string) (int64, int64, bool) {
+	if pipe := strings.Index(s, "|"); pipe >= 0 {
+		s = s[:pipe]
+	}
+	s = bracketBarRegex.ReplaceAllString(s, " ")
+	m := bytePairRegex.FindStringSubmatch(s)
+	if m == nil {
+		return 0, 0, false
+	}
+	// Require at least one unit so plain ratios like "1/3" are ignored.
+	if m[2] == "" && m[4] == "" {
+		return 0, 0, false
+	}
+	cur, ok1 := scaleBytes(m[1], m[2])
+	tot, ok2 := scaleBytes(m[3], m[4])
+	if !ok1 || !ok2 {
+		return 0, 0, false
+	}
+	return cur, tot, true
+}
+
+func scaleBytes(numStr, unit string) (int64, bool) {
+	v, err := strconv.ParseFloat(numStr, 64)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	var mult float64
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "", "b", "bytes":
+		mult = 1
+	case "k", "kb":
+		mult = 1000
+	case "kib":
+		mult = 1024
+	case "m", "mb":
+		mult = 1000 * 1000
+	case "mib":
+		mult = 1024 * 1024
+	case "g", "gb":
+		mult = 1000 * 1000 * 1000
+	case "gib":
+		mult = 1024 * 1024 * 1024
+	case "t", "tb":
+		mult = 1000 * 1000 * 1000 * 1000
+	case "tib":
+		mult = 1024 * 1024 * 1024 * 1024
+	default:
+		return 0, false
+	}
+	return int64(math.Round(v * mult)), true
+}
+
+func openDockerPullStream(ctx context.Context, ref string) (io.ReadCloser, error) {
+	sockPath, err := dockerSocketPath()
+	if err != nil {
+		return nil, err
+	}
+
+	fromImage, tag := splitImageCreateParams(ref)
+	q := url.Values{}
+	q.Set("fromImage", fromImage)
+	if tag != "" {
+		q.Set("tag", tag)
+	}
+	reqURL := "http://docker/images/create?" + q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if auth := readDockerRegistryAuth(ref); auth != "" {
+		req.Header.Set("X-Registry-Auth", auth)
+	}
+
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "unix", sockPath)
+			},
+		},
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("docker API /images/create returned status %d", resp.StatusCode)
+	}
+	return resp.Body, nil
+}
+
+func dockerSocketPath() (string, error) {
+	if host := strings.TrimSpace(os.Getenv("DOCKER_HOST")); host != "" {
+		if strings.HasPrefix(host, "unix://") {
+			return strings.TrimPrefix(host, "unix://"), nil
+		}
+		return "", fmt.Errorf("unsupported DOCKER_HOST %q for unix socket", host)
+	}
+	return "/var/run/docker.sock", nil
+}
+
+func splitImageCreateParams(ref string) (fromImage, tag string) {
+	ref = strings.TrimSpace(ref)
+	if strings.Contains(ref, "@") {
+		return ref, ""
+	}
+	repo, tag := splitRef(ref)
+	if tag == "" {
+		tag = "latest"
+	}
+	return repo, tag
+}
+
+func readDockerRegistryAuth(ref string) string {
+	var configPath string
+	if dir := strings.TrimSpace(os.Getenv("DOCKER_CONFIG")); dir != "" {
+		configPath = filepath.Join(dir, "config.json")
+	} else {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return ""
+		}
+		configPath = filepath.Join(home, ".docker", "config.json")
+	}
+	return readDockerRegistryAuthFromFile(configPath, ref)
+}
+
+func readDockerRegistryAuthFromFile(configPath, ref string) string {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Auths map[string]struct {
+			Auth     string `json:"auth"`
+			Username string `json:"username"`
+			Password string `json:"password"`
+		} `json:"auths"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil || len(cfg.Auths) == 0 {
+		return ""
+	}
+
+	target := registryHostForRef(ref)
+	// Sort keys for deterministic selection when multiple aliases exist.
+	for _, key := range sortedKeys(cfg.Auths) {
+		entry := cfg.Auths[key]
+		if entry.Auth == "" && entry.Username == "" && entry.Password == "" {
+			continue
+		}
+		host := normalizeAuthHost(key)
+		if !authHostMatches(host, target) {
+			continue
+		}
+		payload := struct {
+			Username      string `json:"username,omitempty"`
+			Password      string `json:"password,omitempty"`
+			Auth          string `json:"auth,omitempty"`
+			ServerAddress string `json:"serveraddress,omitempty"`
+		}{
+			Username:      entry.Username,
+			Password:      entry.Password,
+			Auth:          entry.Auth,
+			ServerAddress: key,
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return ""
+		}
+		return base64.URLEncoding.EncodeToString(raw)
+	}
+	return ""
+}
+
+func registryHostForRef(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if at := strings.Index(ref, "@"); at >= 0 {
+		ref = ref[:at]
+	}
+	slash := strings.Index(ref, "/")
+	if slash < 0 {
+		return "index.docker.io"
+	}
+	first := ref[:slash]
+	if strings.ContainsAny(first, ".:") || first == "localhost" {
+		return first
+	}
+	return "index.docker.io"
+}
+
+func normalizeAuthHost(key string) string {
+	h := strings.TrimSpace(key)
+	h = strings.TrimPrefix(h, "https://")
+	h = strings.TrimPrefix(h, "http://")
+	if slash := strings.Index(h, "/"); slash >= 0 {
+		h = h[:slash]
+	}
+	return h
+}
+
+func authHostMatches(authHost, targetHost string) bool {
+	if authHost == targetHost {
+		return true
+	}
+	if targetHost == "index.docker.io" || targetHost == "docker.io" || targetHost == "registry-1.docker.io" {
+		return authHost == "index.docker.io" || authHost == "docker.io" || authHost == "registry-1.docker.io"
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------

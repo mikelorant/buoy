@@ -3,8 +3,10 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"os/exec"
 	"strings"
 )
@@ -50,9 +52,28 @@ type RefreshResult struct {
 	Errors              []error
 }
 
+// PullProgress reports incremental progress while pulling an image.
+type PullProgress struct {
+	ImageRef          string
+	LayerID           string
+	Status            string
+	LayerCurrentBytes int64
+	LayerTotalBytes   int64
+	TotalDownloaded   int64
+	TotalBytes        int64
+	LayersDone        int
+	LayersTotal       int
+}
+
 // CommandRunner executes an external command and returns its stdout.
 type CommandRunner interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+// StreamingRunner is an optional CommandRunner extension that streams combined
+// stdout and stderr lines while the command runs.
+type StreamingRunner interface {
+	Stream(ctx context.Context, onLine func(string), name string, args ...string) error
 }
 
 // Runtime is a container runtime that buoy can query and update.
@@ -62,6 +83,7 @@ type Runtime interface {
 	ListContainers(ctx context.Context) ([]ContainerInfo, error)
 	ContainersForImage(ctx context.Context, img LocalImage) ([]ContainerInfo, error)
 	PullImage(ctx context.Context, ref string) error
+	PullImageWithProgress(ctx context.Context, ref string, onProgress func(PullProgress)) error
 	RecreateContainer(ctx context.Context, c ContainerInfo, newImageRef string) error
 }
 
@@ -81,6 +103,75 @@ func (execCommandRunner) Run(ctx context.Context, name string, args ...string) (
 		return out, err
 	}
 	return out, nil
+}
+
+// Stream executes the command and invokes onLine for each line of combined
+// stdout and stderr output (splitting on both '\n' and '\r').
+func (execCommandRunner) Stream(ctx context.Context, onLine func(string), name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+
+	if err := cmd.Start(); err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
+		return err
+	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		_ = pw.Close()
+		waitCh <- err
+	}()
+
+	var tail []string
+	scanner := bufio.NewScanner(pr)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Split(scanLinesOrCR)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			if len(tail) >= 10 {
+				tail = append(tail[1:], trimmed)
+			} else {
+				tail = append(tail, trimmed)
+			}
+			if onLine != nil {
+				onLine(line)
+			}
+		}
+	}
+	scanErr := scanner.Err()
+	_ = pr.Close()
+
+	waitErr := <-waitCh
+	if waitErr != nil {
+		if len(tail) > 0 {
+			return &commandError{err: waitErr, stderr: strings.Join(tail, "\n")}
+		}
+		return waitErr
+	}
+	return scanErr
+}
+
+func scanLinesOrCR(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	for i, b := range data {
+		if b == '\n' || b == '\r' {
+			if b == '\r' && i+1 < len(data) && data[i+1] == '\n' {
+				return i + 2, data[:i], nil
+			}
+			return i + 1, data[:i], nil
+		}
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
 }
 
 // commandError wraps a command failure together with its stderr output.
