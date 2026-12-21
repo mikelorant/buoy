@@ -1,7 +1,11 @@
 package tui
 
 import (
+	"image/color"
+	"strings"
+
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 var (
@@ -13,6 +17,8 @@ var (
 	colorCyan    = lipgloss.Color("6") // ANSI 36
 	colorMagenta = lipgloss.Color("5") // ANSI 35
 	colorWhite   = lipgloss.Color("7") // ANSI 37
+
+	colorCursorBg = lipgloss.Color("236")
 
 	styleStatusBlue   = lipgloss.NewStyle().Foreground(colorBlue)
 	styleStatusYellow = lipgloss.NewStyle().Foreground(colorYellow)
@@ -38,7 +44,7 @@ var (
 
 	styleCursorRow = lipgloss.NewStyle().
 			Bold(true).
-			Background(lipgloss.Color("236"))
+			Background(colorCursorBg)
 
 	styleCheckboxSelected = lipgloss.NewStyle().
 				Bold(true).
@@ -80,3 +86,18 @@ var (
 	styleTableBorder = lipgloss.NewStyle().
 				Foreground(colorGray)
 )
+
+// applyCursorRowBg re-applies the cursor row's bold and background SGR
+// attributes after any inner SGR reset inside a pre-styled table cell so the
+// highlight spans the entire cell width without gaps.
+func applyCursorRowBg(cell string, bg color.Color) string {
+	if bg == nil || !strings.Contains(cell, "\x1b[") {
+		return cell
+	}
+	reapply := ansi.Style{}.Bold().BackgroundColor(bg).String()
+	return strings.NewReplacer(
+		"\x1b[0m", "\x1b[0m"+reapply,
+		"\x1b[m", "\x1b[m"+reapply,
+		"\x1b[49m", "\x1b[49m"+reapply,
+	).Replace(cell)
+}

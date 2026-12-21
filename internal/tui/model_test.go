@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -1914,4 +1915,246 @@ func TestInteractiveTableCompactWidthNoStretch(t *testing.T) {
 	if w := lipgloss.Width(firstLineNarrow); w > m.width {
 		t.Errorf("narrow terminal table width = %d exceeds m.width = %d", w, m.width)
 	}
+}
+
+func assertCursorRowFullBg236(t *testing.T, rendered string, rowLine string) {
+	t.Helper()
+	if !strings.Contains(rowLine, "48;5;236") {
+		t.Fatalf("cursor row missing 48;5;236 background:\n%q", rowLine)
+	}
+
+	// Determine exact rune positions of the vertical table borders from the header line.
+	borderCols := make(map[int]bool)
+	for _, rawLine := range strings.Split(stripANSI(rendered), "\n") {
+		if strings.HasPrefix(rawLine, "│") {
+			col := 0
+			for _, r := range rawLine {
+				if r == '│' {
+					borderCols[col] = true
+				}
+				col++
+			}
+			break
+		}
+	}
+	if len(borderCols) < 7 {
+		t.Fatalf("expected at least 7 table border columns, got %d in:\n%s", len(borderCols), rendered)
+	}
+
+	bg236 := false
+	runeCol := 0
+	cellRunes := 0
+
+	for i := 0; i < len(rowLine); {
+		if rowLine[i] == '\x1b' && i+1 < len(rowLine) && rowLine[i+1] == '[' {
+			end := strings.IndexByte(rowLine[i+2:], 'm')
+			if end >= 0 {
+				params := rowLine[i+2 : i+2+end]
+				if params == "" {
+					bg236 = false
+				} else {
+					parts := strings.Split(params, ";")
+					for j := 0; j < len(parts); j++ {
+						switch parts[j] {
+						case "0", "49":
+							bg236 = false
+						case "38", "58":
+							if j+1 < len(parts) && parts[j+1] == "5" {
+								j += 2
+							} else if j+1 < len(parts) && parts[j+1] == "2" {
+								j += 4
+							}
+						case "48":
+							if j+2 < len(parts) && parts[j+1] == "5" {
+								bg236 = parts[j+2] == "236"
+								j += 2
+							} else if j+4 < len(parts) && parts[j+1] == "2" {
+								bg236 = false
+								j += 4
+							}
+						}
+					}
+				}
+				i += 2 + end + 1
+				continue
+			}
+		}
+
+		r, size := utf8.DecodeRuneInString(rowLine[i:])
+		i += size
+
+		if borderCols[runeCol] {
+			if r != '│' {
+				t.Errorf("runeCol %d: expected border '│', got %q in %q", runeCol, r, rowLine)
+			}
+			if bg236 {
+				t.Errorf("border rune '│' at runeCol %d unexpectedly has bg236 active in %q", runeCol, rowLine)
+			}
+		} else {
+			cellRunes++
+			if !bg236 {
+				t.Errorf("runeCol %d rune %q missing active bg236 background in row %q", runeCol, r, rowLine)
+			}
+		}
+		runeCol++
+	}
+
+	if cellRunes == 0 {
+		t.Fatalf("expected cell runes in cursor row %q", rowLine)
+	}
+}
+
+func TestCursorRowBackgroundPreservedAcrossStyledCells(t *testing.T) {
+	// Unit checks for applyCursorRowBg on SGR reset variants.
+	if got := applyCursorRowBg("plain", colorCursorBg); got != "plain" {
+		t.Errorf("applyCursorRowBg(plain) = %q, want %q", got, "plain")
+	}
+	if got := applyCursorRowBg("\x1b[31ma\x1b[0mb", colorCursorBg); !strings.Contains(got, "\x1b[0m\x1b[1;48;5;236m") {
+		t.Errorf("applyCursorRowBg did not re-apply bg after \\x1b[0m: %q", got)
+	}
+	if got := applyCursorRowBg("\x1b[31ma\x1b[mb", colorCursorBg); !strings.Contains(got, "\x1b[m\x1b[1;48;5;236m") {
+		t.Errorf("applyCursorRowBg did not re-apply bg after \\x1b[m: %q", got)
+	}
+	if got := applyCursorRowBg("\x1b[31ma\x1b[0mb", nil); got != "\x1b[31ma\x1b[0mb" {
+		t.Errorf("applyCursorRowBg(nil bg) modified string: %q", got)
+	}
+
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	m := NewModel(context.Background(), Options{
+		Runtime: &fakeRuntime{kind: runtime.KindDocker},
+		Checker: &fakeChecker{},
+		Icons:   true,
+		Now:     func() time.Time { return now },
+	})
+	m.state = stateReady
+	m.width = 140
+	m.selected = map[int]bool{1: true, 2: true}
+	m.rows = []Row{
+		{
+			// Track 0 start: shares hash with row 2.
+			Image: runtime.LocalImage{
+				ID:          "sha256:aaaa1111",
+				Reference:   "api:1.0.0",
+				Tag:         "1.0.0",
+				Size:        "245MB",
+				Created:     now.Add(-2 * time.Hour).Format(time.RFC3339),
+				RepoDigests: []string{"api@sha256:1111"},
+			},
+			Result: registry.CheckResult{
+				Reference:    "api:1.0.0",
+				CurrentTag:   "1.0.0",
+				LatestTag:    "1.1.0",
+				NewReference: "api:1.1.0",
+				Kind:         semver.UpdateMinor,
+			},
+		},
+		{
+			// Track 1 start (crosses track 0) with [x], Docker glyph, rail ─┼─╮, and red Major status.
+			Image: runtime.LocalImage{
+				ID:          "sha256:bbbb2222",
+				Reference:   "ghcr.io/org/app:1.0.0",
+				Tag:         "1.0.0",
+				Size:        "1.1GB",
+				Created:     now.Add(-3 * 24 * time.Hour).Format(time.RFC3339),
+				RepoDigests: []string{"ghcr.io/org/app@sha256:2222"},
+			},
+			Result: registry.CheckResult{
+				Reference:    "ghcr.io/org/app:1.0.0",
+				CurrentTag:   "1.0.0",
+				LatestTag:    "2.0.0",
+				NewReference: "ghcr.io/org/app:2.0.0",
+				Kind:         semver.UpdateMajor,
+			},
+		},
+		{
+			// Track 0 end: [x], AWS glyph, rail ──╯ │, and blue Patch status.
+			Image: runtime.LocalImage{
+				ID:          "sha256:aaaa1111",
+				Reference:   "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc:1.0.0",
+				Tag:         "1.0.0",
+				Size:        "245MB",
+				Created:     now.Add(-5 * time.Hour).Format(time.RFC3339),
+				RepoDigests: []string{"svc@sha256:1111"},
+			},
+			Result: registry.CheckResult{
+				Reference:    "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc:1.0.0",
+				CurrentTag:   "1.0.0",
+				LatestTag:    "1.0.1",
+				NewReference: "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc:1.0.1",
+				Kind:         semver.UpdatePatch,
+			},
+		},
+		{
+			// Track 1 end: UpdateSkipped (empty LATEST and STATUS cells) with passing/ending rail.
+			Image: runtime.LocalImage{
+				ID:          "sha256:bbbb2222",
+				Reference:   "nginx:1.25.0",
+				Tag:         "1.25.0",
+				Size:        "187MB",
+				Created:     now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+				RepoDigests: []string{"nginx@sha256:2222"},
+			},
+			Result: registry.CheckResult{
+				Reference:  "nginx:1.25.0",
+				CurrentTag: "1.25.0",
+				Kind:       semver.UpdateSkipped,
+			},
+		},
+	}
+
+	findDataLines := func(rendered string) []string {
+		var out []string
+		headerSeen := false
+		for _, line := range strings.Split(rendered, "\n") {
+			plain := stripANSI(line)
+			if !strings.HasPrefix(plain, "│") {
+				continue
+			}
+			if !headerSeen {
+				headerSeen = true
+				continue
+			}
+			out = append(out, line)
+		}
+		return out
+	}
+
+	// Test cursor on each row (including crossing rail, AWS glyph + rail, and empty skipped cells).
+	for cursorIdx := range m.rows {
+		m.cursor = cursorIdx
+		rendered := m.renderInteractiveTable(true)
+		dataLines := findDataLines(rendered)
+		if len(dataLines) != len(m.rows) {
+			t.Fatalf("cursor=%d: got %d data lines, want %d\n%s", cursorIdx, len(dataLines), len(m.rows), rendered)
+		}
+		assertCursorRowFullBg236(t, rendered, dataLines[cursorIdx])
+		for otherIdx, line := range dataLines {
+			if otherIdx != cursorIdx && strings.Contains(line, "48;5;236") {
+				t.Errorf("cursor=%d: non-cursor row %d unexpectedly has bg236: %q", cursorIdx, otherIdx, line)
+			}
+		}
+	}
+
+	// Verify cursor row preserves bg236 when checking (spinner + Checking...) and pulling (spinner + Pulling...).
+	m.cursor = 1
+	m.rows[1].Checking = true
+	checkingRendered := m.renderInteractiveTable(true)
+	checkingLines := findDataLines(checkingRendered)
+	assertCursorRowFullBg236(t, checkingRendered, checkingLines[1])
+	if !strings.Contains(checkingLines[1], "\x1b[90m") {
+		t.Errorf("checking cursor row lost gray foreground on Checking... label: %q", checkingLines[1])
+	}
+
+	m.rows[1].Checking = false
+	m.pullStates = map[int]pullState{1: {status: pullPulling}}
+	pullingRendered := m.renderInteractiveTable(true)
+	pullingLines := findDataLines(pullingRendered)
+	assertCursorRowFullBg236(t, pullingRendered, pullingLines[1])
+
+	// Verify narrow terminal width (triggers t.Width(m.width) truncation) also preserves bg236 across all 7 columns.
+	m.pullStates = nil
+	m.width = 80
+	narrowRendered := m.renderInteractiveTable(true)
+	narrowLines := findDataLines(narrowRendered)
+	assertCursorRowFullBg236(t, narrowRendered, narrowLines[1])
 }

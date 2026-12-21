@@ -1010,7 +1010,7 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 		statusCol := FormatStatus(res.Kind, m.icons)
 		if row.Checking {
 			latestCol = ""
-			statusCol = styleStatusGray.Render(m.spinner.View() + " Checking...")
+			statusCol = m.spinner.View() + styleStatusGray.Render(" Checking...")
 		} else if ps, ok := m.pullStates[i]; ok {
 			statusCol = m.formatPullStatus(ps)
 		}
@@ -1058,7 +1058,7 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 
 	rows := make([][]string, len(m.rows))
 	for i := range m.rows {
-		rows[i] = []string{
+		row := []string{
 			cols[i].check,
 			links.ImageCells[i],
 			cols[i].tag,
@@ -1067,6 +1067,12 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 			cols[i].age,
 			cols[i].status,
 		}
+		if showCursor && i == m.cursor {
+			for c := range row {
+				row[c] = applyCursorRowBg(row[c], colorCursorBg)
+			}
+		}
+		rows[i] = row
 	}
 
 	t := table.New().
@@ -1114,7 +1120,7 @@ func (m Model) formatPullStatus(ps pullState) string {
 	case pullPending:
 		return styleStatusGray.Render("Pending")
 	case pullPulling:
-		return styleBannerInfo.Render(m.spinner.View() + " Pulling...")
+		return m.spinner.View() + styleBannerInfo.Render(" Pulling...")
 	case pullUpdated:
 		return styleBannerSuccess.Render("Updated")
 	case pullFailed:
