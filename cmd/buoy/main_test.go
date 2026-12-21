@@ -386,7 +386,7 @@ func TestCheckSubcommandRegistryGlyphsAndTruncation(t *testing.T) {
 	for _, want := range []string{
 		"\uf270 team/svc",
 		"\U000f0868 redis",
-		"\U000f0322 my-local-dev",
+		"\U000f07c0 my-local-dev",
 		"\U000f02a4 very-long-organization/",
 		"…",
 	} {

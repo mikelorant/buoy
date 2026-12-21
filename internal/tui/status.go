@@ -17,7 +17,7 @@ const (
 	glyphUnknown  = "\uf059 " // Nerd Font question-circle
 	glyphUpdate   = "\uf0aa " // Nerd Font arrow-circle-up
 
-	glyphRegLocal  = "\U000f0322 " // Nerd Font nf-md-laptop
+	glyphRegLocal  = "\U000f07c0 " // Nerd Font nf-md-desktop_classic
 	glyphRegGitHub = "\U000f02a4 " // Nerd Font nf-md-github
 	glyphRegAWS    = "\uf270 "     // Nerd Font nf-fa-amazon
 	glyphRegDocker = "\U000f0868 " // Nerd Font nf-md-docker
