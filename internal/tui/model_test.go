@@ -59,6 +59,10 @@ func (f *fakeRuntime) PullImage(ctx context.Context, ref string) error {
 	return nil
 }
 
+func (f *fakeRuntime) PullImageWithProgress(ctx context.Context, ref string, _ func(runtime.PullProgress)) error {
+	return f.PullImage(ctx, ref)
+}
+
 func (f *fakeRuntime) RecreateContainer(context.Context, runtime.ContainerInfo, string) error {
 	return nil
 }
