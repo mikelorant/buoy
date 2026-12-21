@@ -597,7 +597,7 @@ func TestSelectionAndConfirmationGate(t *testing.T) {
 		t.Fatalf("state = %v, want stateConfirm", m.state)
 	}
 	confirmView := m.View().Content
-	if !strings.Contains(confirmView, "Pull 2 image(s)? [y/N]") {
+	if !strings.Contains(confirmView, "Pull 2 image(s)? [y/enter]") {
 		t.Fatalf("confirm view missing prompt, got:\n%s", confirmView)
 	}
 

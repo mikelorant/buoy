@@ -727,7 +727,7 @@ func (m Model) renderConfirm() string {
 	}
 
 	b.WriteString("\n")
-	b.WriteString(styleBannerWarn.Render(fmt.Sprintf("Pull %d image(s)? [y/N]", len(m.confirmTargets))))
+	b.WriteString(styleBannerWarn.Render(fmt.Sprintf("Pull %d image(s)? [y/enter]", len(m.confirmTargets))))
 
 	var out strings.Builder
 	out.WriteString(styleConfirmBox.Render(b.String()))
