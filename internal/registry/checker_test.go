@@ -1,0 +1,529 @@
+package registry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
+
+	"github.com/mikelorant/buoy/internal/semver"
+)
+
+const (
+	digestOld = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	digestNew = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+)
+
+// fakeFetcher serves tags and digests from maps keyed by repository name and
+// reference name respectively.
+type fakeFetcher struct {
+	tags      map[string][]string
+	digests   map[string]string
+	listErr   error
+	headErr   error
+	headDelay time.Duration
+
+	mu        sync.Mutex
+	headCalls []string
+	listCalls []string
+
+	active    atomic.Int32
+	maxActive atomic.Int32
+}
+
+func (f *fakeFetcher) Head(_ context.Context, ref name.Reference) (string, error) {
+	n := f.active.Add(1)
+	defer f.active.Add(-1)
+	for {
+		max := f.maxActive.Load()
+		if n <= max || f.maxActive.CompareAndSwap(max, n) {
+			break
+		}
+	}
+	time.Sleep(f.headDelay)
+
+	f.mu.Lock()
+	f.headCalls = append(f.headCalls, ref.Name())
+	f.mu.Unlock()
+
+	if f.headErr != nil {
+		return "", f.headErr
+	}
+	digest, ok := f.digests[ref.Name()]
+	if !ok {
+		return "", fmt.Errorf("manifest unknown: %s", ref.Name())
+	}
+	return digest, nil
+}
+
+func (f *fakeFetcher) List(_ context.Context, repo name.Repository) ([]string, error) {
+	f.mu.Lock()
+	f.listCalls = append(f.listCalls, repo.Name())
+	f.mu.Unlock()
+
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.tags[repo.Name()], nil
+}
+
+func TestCheckOneSemverUpgrades(t *testing.T) {
+	tests := []struct {
+		name          string
+		reference     string
+		repoDigest    string
+		tags          []string
+		digests       map[string]string
+		wantKind      semver.UpdateKind
+		wantLatestTag string
+		wantNewRef    string
+		wantRemote    string
+	}{
+		{
+			name:       "major upgrade keeps suffix",
+			reference:  "nextcloud:25.0.13-apache",
+			repoDigest: "nextcloud@" + digestOld,
+			tags:       []string{"25.0.13-apache", "31.0.0-apache", "31.0.0-fpm", "32.0.0-rc1-apache", "latest"},
+			digests: map[string]string{
+				"index.docker.io/library/nextcloud:31.0.0-apache": digestNew,
+			},
+			wantKind:      semver.UpdateMajor,
+			wantLatestTag: "31.0.0-apache",
+			wantNewRef:    "nextcloud:31.0.0-apache",
+			wantRemote:    digestNew,
+		},
+		{
+			name:       "minor upgrade with v prefix on registry host",
+			reference:  "ghcr.io/immich-app/immich-server:v1.126.1",
+			repoDigest: "ghcr.io/immich-app/immich-server@" + digestOld,
+			tags:       []string{"v1.126.1", "v1.127.0", "v1.127.0-rc1", "release"},
+			digests: map[string]string{
+				"ghcr.io/immich-app/immich-server:v1.127.0": digestNew,
+			},
+			wantKind:      semver.UpdateMinor,
+			wantLatestTag: "v1.127.0",
+			wantNewRef:    "ghcr.io/immich-app/immich-server:v1.127.0",
+			wantRemote:    digestNew,
+		},
+		{
+			name:       "patch upgrade",
+			reference:  "adguard/adguardhome:v0.107.56",
+			repoDigest: "adguard/adguardhome@" + digestOld,
+			tags:       []string{"v0.107.56", "v0.107.57", "edge"},
+			digests: map[string]string{
+				"index.docker.io/adguard/adguardhome:v0.107.57": digestNew,
+			},
+			wantKind:      semver.UpdatePatch,
+			wantLatestTag: "v0.107.57",
+			wantNewRef:    "adguard/adguardhome:v0.107.57",
+			wantRemote:    digestNew,
+		},
+		{
+			name:       "registry with port keeps host in new reference",
+			reference:  "localhost:5000/app:1.0.0",
+			repoDigest: "localhost:5000/app@" + digestOld,
+			tags:       []string{"1.0.0", "1.0.1"},
+			digests: map[string]string{
+				"localhost:5000/app:1.0.1": digestNew,
+			},
+			wantKind:      semver.UpdatePatch,
+			wantLatestTag: "1.0.1",
+			wantNewRef:    "localhost:5000/app:1.0.1",
+			wantRemote:    digestNew,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ref, err := name.ParseReference(tt.reference)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fetcher := &fakeFetcher{
+				tags:    map[string][]string{ref.Context().Name(): tt.tags},
+				digests: tt.digests,
+			}
+
+			got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+				Reference:   tt.reference,
+				RepoDigests: []string{tt.repoDigest},
+			})
+
+			if got.Err != nil {
+				t.Fatalf("unexpected error: %v", got.Err)
+			}
+			if got.Kind != tt.wantKind {
+				t.Errorf("Kind = %v, want %v", got.Kind, tt.wantKind)
+			}
+			if got.LatestTag != tt.wantLatestTag {
+				t.Errorf("LatestTag = %q, want %q", got.LatestTag, tt.wantLatestTag)
+			}
+			if got.NewReference != tt.wantNewRef {
+				t.Errorf("NewReference = %q, want %q", got.NewReference, tt.wantNewRef)
+			}
+			if got.RemoteDigest != tt.wantRemote {
+				t.Errorf("RemoteDigest = %q, want %q", got.RemoteDigest, tt.wantRemote)
+			}
+			if got.CurrentDigest != digestOld {
+				t.Errorf("CurrentDigest = %q, want %q", got.CurrentDigest, digestOld)
+			}
+			if got.Reference != tt.reference {
+				t.Errorf("Reference = %q, want %q", got.Reference, tt.reference)
+			}
+			if got.Duration <= 0 {
+				t.Errorf("Duration = %v, want > 0", got.Duration)
+			}
+		})
+	}
+}
+
+func TestCheckOneCurrentTag(t *testing.T) {
+	fetcher := &fakeFetcher{
+		tags: map[string][]string{"index.docker.io/library/nextcloud": {"25.0.13-apache", "31.0.0-apache"}},
+		digests: map[string]string{
+			"index.docker.io/library/nextcloud:31.0.0-apache": digestNew,
+		},
+	}
+	got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+		Reference:   "nextcloud:25.0.13-apache",
+		RepoDigests: []string{"nextcloud@" + digestOld},
+	})
+	if got.CurrentTag != "25.0.13-apache" {
+		t.Errorf("CurrentTag = %q, want 25.0.13-apache", got.CurrentTag)
+	}
+}
+
+func TestCheckOneFloatingTagDigest(t *testing.T) {
+	const remoteName = "index.docker.io/library/nginx:latest"
+
+	tests := []struct {
+		name         string
+		reference    string
+		repoDigests  []string
+		remoteDigest string
+		wantKind     semver.UpdateKind
+		wantNewRef   string
+		wantCurrent  string
+	}{
+		{
+			name:         "digest mismatch",
+			reference:    "nginx:latest",
+			repoDigests:  []string{"nginx@" + digestOld},
+			remoteDigest: digestNew,
+			wantKind:     semver.UpdateDigest,
+			wantNewRef:   "nginx:latest",
+			wantCurrent:  digestOld,
+		},
+		{
+			name:         "digest match",
+			reference:    "nginx:latest",
+			repoDigests:  []string{"nginx@" + digestNew},
+			remoteDigest: digestNew,
+			wantKind:     semver.UpdateNone,
+			wantCurrent:  digestNew,
+		},
+		{
+			name:         "untagged reference defaults to latest",
+			reference:    "nginx",
+			repoDigests:  []string{"nginx@" + digestOld},
+			remoteDigest: digestNew,
+			wantKind:     semver.UpdateDigest,
+			wantNewRef:   "nginx",
+			wantCurrent:  digestOld,
+		},
+		{
+			name:         "uses repo digest of matching repository",
+			reference:    "nginx:latest",
+			repoDigests:  []string{"example.com/mirror/nginx@" + digestOld, "nginx@" + digestNew},
+			remoteDigest: digestNew,
+			wantKind:     semver.UpdateNone,
+			wantCurrent:  digestNew,
+		},
+		{
+			name:         "no local digest is skipped",
+			reference:    "nginx:latest",
+			remoteDigest: digestNew,
+			wantKind:     semver.UpdateSkipped,
+		},
+		{
+			name:         "only other repository digest is skipped",
+			reference:    "nginx:latest",
+			repoDigests:  []string{"example.com/mirror/nginx@" + digestOld},
+			remoteDigest: digestNew,
+			wantKind:     semver.UpdateSkipped,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fetcher := &fakeFetcher{digests: map[string]string{remoteName: tt.remoteDigest}}
+
+			got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+				Reference:   tt.reference,
+				RepoDigests: tt.repoDigests,
+			})
+
+			if got.Err != nil {
+				t.Fatalf("unexpected error: %v", got.Err)
+			}
+			if got.Kind != tt.wantKind {
+				t.Errorf("Kind = %v, want %v", got.Kind, tt.wantKind)
+			}
+			if got.NewReference != tt.wantNewRef {
+				t.Errorf("NewReference = %q, want %q", got.NewReference, tt.wantNewRef)
+			}
+			if got.CurrentDigest != tt.wantCurrent {
+				t.Errorf("CurrentDigest = %q, want %q", got.CurrentDigest, tt.wantCurrent)
+			}
+			if got.CurrentTag != "latest" || got.LatestTag != "latest" {
+				t.Errorf("CurrentTag/LatestTag = %q/%q, want latest/latest", got.CurrentTag, got.LatestTag)
+			}
+			if len(fetcher.listCalls) != 0 {
+				t.Errorf("List called %d times for non-semver tag, want 0", len(fetcher.listCalls))
+			}
+		})
+	}
+}
+
+func TestCheckOneSemverTagWithoutNewerVersion(t *testing.T) {
+	const repo = "index.docker.io/library/redis"
+	const remoteName = repo + ":7.2.0"
+
+	tests := []struct {
+		name         string
+		repoDigests  []string
+		remoteDigest string
+		wantKind     semver.UpdateKind
+		wantNewRef   string
+		wantHeads    int
+	}{
+		{
+			name:         "same digest",
+			repoDigests:  []string{"redis@" + digestOld},
+			remoteDigest: digestOld,
+			wantKind:     semver.UpdateNone,
+			wantHeads:    1,
+		},
+		{
+			name:         "retagged digest",
+			repoDigests:  []string{"redis@" + digestOld},
+			remoteDigest: digestNew,
+			wantKind:     semver.UpdateDigest,
+			wantNewRef:   "redis:7.2.0",
+			wantHeads:    1,
+		},
+		{
+			name:         "no local digest",
+			remoteDigest: digestNew,
+			wantKind:     semver.UpdateNone,
+			wantHeads:    0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fetcher := &fakeFetcher{
+				tags:    map[string][]string{repo: {"7.0.0", "7.2.0", "7.4.0-rc1", "7.2.0-alpine"}},
+				digests: map[string]string{remoteName: tt.remoteDigest},
+			}
+
+			got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+				Reference:   "redis:7.2.0",
+				RepoDigests: tt.repoDigests,
+			})
+
+			if got.Err != nil {
+				t.Fatalf("unexpected error: %v", got.Err)
+			}
+			if got.Kind != tt.wantKind {
+				t.Errorf("Kind = %v, want %v", got.Kind, tt.wantKind)
+			}
+			if got.NewReference != tt.wantNewRef {
+				t.Errorf("NewReference = %q, want %q", got.NewReference, tt.wantNewRef)
+			}
+			if got.LatestTag != "7.2.0" {
+				t.Errorf("LatestTag = %q, want 7.2.0", got.LatestTag)
+			}
+			if len(fetcher.listCalls) != 1 {
+				t.Errorf("List called %d times, want 1", len(fetcher.listCalls))
+			}
+			if len(fetcher.headCalls) != tt.wantHeads {
+				t.Errorf("Head called %d times, want %d", len(fetcher.headCalls), tt.wantHeads)
+			}
+		})
+	}
+}
+
+func TestCheckOneDigestPinnedReferenceIsSkipped(t *testing.T) {
+	fetcher := &fakeFetcher{}
+
+	got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+		Reference: "nginx@" + digestOld,
+	})
+
+	if got.Err != nil {
+		t.Fatalf("unexpected error: %v", got.Err)
+	}
+	if got.Kind != semver.UpdateSkipped {
+		t.Errorf("Kind = %v, want %v", got.Kind, semver.UpdateSkipped)
+	}
+	if len(fetcher.headCalls)+len(fetcher.listCalls) != 0 {
+		t.Errorf("registry was contacted for a pinned reference")
+	}
+}
+
+func TestCheckOneErrors(t *testing.T) {
+	registryDown := errors.New("registry unavailable")
+
+	tests := []struct {
+		name      string
+		reference string
+		fetcher   *fakeFetcher
+		wantErr   error
+	}{
+		{
+			name:      "invalid reference",
+			reference: "NOT A VALID::REF",
+			fetcher:   &fakeFetcher{},
+		},
+		{
+			name:      "head error for floating tag",
+			reference: "nginx:latest",
+			fetcher:   &fakeFetcher{headErr: registryDown},
+			wantErr:   registryDown,
+		},
+		{
+			name:      "list error for semver tag",
+			reference: "nginx:1.0.0",
+			fetcher:   &fakeFetcher{listErr: registryDown},
+			wantErr:   registryDown,
+		},
+		{
+			name:      "head error for upgrade target",
+			reference: "nginx:1.0.0",
+			fetcher: &fakeFetcher{
+				tags:    map[string][]string{"index.docker.io/library/nginx": {"1.0.0", "1.1.0"}},
+				headErr: registryDown,
+			},
+			wantErr: registryDown,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := NewChecker(tt.fetcher).CheckOne(context.Background(), ImageInput{
+				Reference:   tt.reference,
+				RepoDigests: []string{"nginx@" + digestOld},
+			})
+
+			if got.Err == nil {
+				t.Fatal("Err = nil, want error")
+			}
+			if tt.wantErr != nil && !errors.Is(got.Err, tt.wantErr) {
+				t.Errorf("Err = %v, want it to wrap %v", got.Err, tt.wantErr)
+			}
+			if got.Kind != semver.UpdateError {
+				t.Errorf("Kind = %v, want %v", got.Kind, semver.UpdateError)
+			}
+			if got.Reference != tt.reference {
+				t.Errorf("Reference = %q, want %q", got.Reference, tt.reference)
+			}
+		})
+	}
+}
+
+func TestCheckAll(t *testing.T) {
+	const total = 12
+
+	digests := map[string]string{}
+	var inputs []ImageInput
+	for i := range total {
+		ref := fmt.Sprintf("example.com/app%d:latest", i)
+		digests[ref] = digestNew
+		repoDigest := digestNew
+		if i%2 == 0 {
+			repoDigest = digestOld
+		}
+		inputs = append(inputs, ImageInput{
+			Reference:   ref,
+			RepoDigests: []string{fmt.Sprintf("example.com/app%d@%s", i, repoDigest)},
+		})
+	}
+	inputs = append(inputs, ImageInput{Reference: "NOT A VALID::REF"})
+
+	fetcher := &fakeFetcher{digests: digests, headDelay: 20 * time.Millisecond}
+
+	var callbacks []CheckResult
+	results := NewChecker(fetcher).CheckAll(context.Background(), inputs, 4, func(r CheckResult) {
+		// No locking here on purpose: CheckAll serialises callbacks.
+		callbacks = append(callbacks, r)
+	})
+
+	if len(results) != len(inputs) {
+		t.Fatalf("got %d results, want %d", len(results), len(inputs))
+	}
+	if len(callbacks) != len(inputs) {
+		t.Errorf("callback called %d times, want %d", len(callbacks), len(inputs))
+	}
+
+	for i, r := range results[:total] {
+		if r.Reference != inputs[i].Reference {
+			t.Errorf("results[%d].Reference = %q, want %q (input order)", i, r.Reference, inputs[i].Reference)
+		}
+		want := semver.UpdateNone
+		if i%2 == 0 {
+			want = semver.UpdateDigest
+		}
+		if r.Kind != want {
+			t.Errorf("results[%d].Kind = %v, want %v", i, r.Kind, want)
+		}
+	}
+	if last := results[total]; last.Err == nil || last.Kind != semver.UpdateError {
+		t.Errorf("invalid reference result = %+v, want error", last)
+	}
+
+	if max := fetcher.maxActive.Load(); max < 2 || max > 4 {
+		t.Errorf("max concurrent Head calls = %d, want between 2 and 4", max)
+	}
+}
+
+func TestCheckAllWithoutCallbackAndInvalidConcurrency(t *testing.T) {
+	fetcher := &fakeFetcher{digests: map[string]string{"index.docker.io/library/nginx:latest": digestNew}}
+	inputs := []ImageInput{{Reference: "nginx:latest", RepoDigests: []string{"nginx@" + digestOld}}}
+
+	results := NewChecker(fetcher).CheckAll(context.Background(), inputs, 0, nil)
+
+	if len(results) != 1 || results[0].Kind != semver.UpdateDigest {
+		t.Errorf("results = %+v, want one UpdateDigest result", results)
+	}
+	if got := NewChecker(fetcher).CheckAll(context.Background(), nil, 3, nil); len(got) != 0 {
+		t.Errorf("CheckAll(nil) = %v, want empty", got)
+	}
+}
+
+func TestReplaceTag(t *testing.T) {
+	tests := []struct {
+		reference, tag, want string
+	}{
+		{"nextcloud:25.0.13-apache", "31.0.0-apache", "nextcloud:31.0.0-apache"},
+		{"localhost:5000/app:1.0.0", "1.0.1", "localhost:5000/app:1.0.1"},
+		{"ghcr.io/org/app:v1", "v2", "ghcr.io/org/app:v2"},
+		{"localhost:5000/app", "1", "localhost:5000/app:1"},
+	}
+	for _, tt := range tests {
+		if got := replaceTag(tt.reference, tt.tag); got != tt.want {
+			t.Errorf("replaceTag(%q, %q) = %q, want %q", tt.reference, tt.tag, got, tt.want)
+		}
+	}
+}
+
+func TestNewCheckerDefaultsToOCIFetcher(t *testing.T) {
+	if _, ok := NewChecker(nil).fetcher.(OCIFetcher); !ok {
+		t.Errorf("NewChecker(nil).fetcher = %T, want OCIFetcher", NewChecker(nil).fetcher)
+	}
+}
