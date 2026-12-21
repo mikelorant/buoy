@@ -755,6 +755,102 @@ func TestDetailPanelContents(t *testing.T) {
 	}
 }
 
+func TestDetailPanelFixedHeight(t *testing.T) {
+	longErr := strings.Repeat("registry error detail segment; ", 10)
+	rows := []Row{
+		{
+			Image: runtime.LocalImage{Reference: "checking-app:1.0.0"},
+			Result: registry.CheckResult{
+				Reference:  "checking-app:1.0.0",
+				CurrentTag: "1.0.0",
+			},
+			Checking: true,
+		},
+		{
+			Image: runtime.LocalImage{Reference: "redis:7.2.4"},
+			Result: registry.CheckResult{
+				Reference:  "redis:7.2.4",
+				CurrentTag: "7.2.4",
+				LatestTag:  "7.2.4",
+				Kind:       semver.UpdateNone,
+			},
+		},
+		{
+			Image: runtime.LocalImage{Reference: "alpine:3.20"},
+			Result: registry.CheckResult{
+				Reference:     "alpine:3.20",
+				CurrentTag:    "3.20",
+				LatestTag:     "3.20",
+				CurrentDigest: "sha256:1111111aaaa",
+				Kind:          semver.UpdateNone,
+			},
+		},
+		{
+			Image: runtime.LocalImage{ID: "sha256:shared1234", Reference: "nginx:1.24.0"},
+			Result: registry.CheckResult{
+				Reference:     "nginx:1.24.0",
+				CurrentTag:    "1.24.0",
+				LatestTag:     "1.24.1",
+				NewReference:  "nginx:1.24.1",
+				CurrentDigest: "sha256:2222222bbbb",
+				RemoteDigest:  "sha256:3333333cccc",
+				Kind:          semver.UpdatePatch,
+			},
+		},
+		{
+			Image: runtime.LocalImage{ID: "sha256:shared1234", Reference: "nginx-copy:1.24.0"},
+			Result: registry.CheckResult{
+				Reference:  "nginx-copy:1.24.0",
+				CurrentTag: "1.24.0",
+				Kind:       semver.UpdateSkipped,
+			},
+		},
+		{
+			Image: runtime.LocalImage{Reference: "broken:1.0.0"},
+			Result: registry.CheckResult{
+				Reference: "broken:1.0.0",
+				Kind:      semver.UpdateError,
+				Err:       errors.New(longErr),
+			},
+		},
+	}
+
+	m := NewModel(context.Background(), Options{
+		Runtime: &fakeRuntime{kind: runtime.KindDocker},
+		Checker: &fakeChecker{},
+		Icons:   false,
+	})
+	m.state = stateReady
+	m.width = 80
+	m.rows = rows
+
+	const wantNewlines = 5 // top border + 4 content lines (header + 3 body) + bottom border
+	names := []string{
+		"Checking",
+		"UpdateNone without digest",
+		"UpdateNone with digest",
+		"UpdatePatch with digest and Shared ID",
+		"UpdateSkipped",
+		"UpdateError with long message",
+	}
+
+	for i, name := range names {
+		m.cursor = i
+		rendered := m.renderDetailPanel()
+		if got := strings.Count(rendered, "\n"); got != wantNewlines {
+			t.Errorf("%s: newline count = %d, want %d\n%s", name, got, wantNewlines, rendered)
+		}
+		for lineIdx, line := range strings.Split(stripANSI(rendered), "\n") {
+			if w := lipgloss.Width(line); w > m.width {
+				t.Errorf("%s: line %d width = %d exceeds terminal width %d: %q", name, lineIdx, w, m.width, line)
+			}
+		}
+		if i == len(names)-1 && !strings.Contains(stripANSI(rendered), "…") {
+			t.Errorf("%s: expected long error line to be truncated with '…':\n%s", name, rendered)
+		}
+	}
+}
+
 func TestRenderTable(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	entries := []CheckEntry{
