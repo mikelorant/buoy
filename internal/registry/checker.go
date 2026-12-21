@@ -4,7 +4,9 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 
 	"github.com/mikelorant/buoy/internal/semver"
 )
@@ -122,10 +125,21 @@ func (c *Checker) check(ctx context.Context, input ImageInput, result *CheckResu
 	result.CurrentTag = ref.Identifier()
 	result.LatestTag = result.CurrentTag
 	result.CurrentDigest = localDigest(ref.Context(), input.RepoDigests)
+	if result.CurrentDigest == "" {
+		// Without a local repo digest (for example locally built images),
+		// there is no remote identity to check against.
+		result.Kind = semver.UpdateSkipped
+		return
+	}
 
 	if _, isSemver := semver.ParseTag(result.CurrentTag); isSemver {
 		tags, err := c.fetcher.List(ctx, ref.Context())
 		if err != nil {
+			if isRegistryNotFoundOrUnauthorized(err) {
+				result.Kind = semver.UpdateSkipped
+				result.Err = nil
+				return
+			}
 			result.Err = fmt.Errorf("list tags for %s: %w", ref.Context().Name(), err)
 			return
 		}
@@ -138,6 +152,11 @@ func (c *Checker) check(ctx context.Context, input ImageInput, result *CheckResu
 			}
 			digest, err := c.fetcher.Head(ctx, newRef)
 			if err != nil {
+				if isRegistryNotFoundOrUnauthorized(err) {
+					result.Kind = semver.UpdateSkipped
+					result.Err = nil
+					return
+				}
 				result.Err = fmt.Errorf("head %s: %w", newRef.Name(), err)
 				return
 			}
@@ -148,19 +167,15 @@ func (c *Checker) check(ctx context.Context, input ImageInput, result *CheckResu
 			result.Kind = kind
 			return
 		}
-
-		if result.CurrentDigest == "" {
-			result.Kind = semver.UpdateNone
-			return
-		}
-	} else if result.CurrentDigest == "" {
-		// Without a local digest there is nothing to compare the tag against.
-		result.Kind = semver.UpdateSkipped
-		return
 	}
 
 	digest, err := c.fetcher.Head(ctx, ref)
 	if err != nil {
+		if isRegistryNotFoundOrUnauthorized(err) {
+			result.Kind = semver.UpdateSkipped
+			result.Err = nil
+			return
+		}
 		result.Err = fmt.Errorf("head %s: %w", ref.Name(), err)
 		return
 	}
@@ -238,4 +253,36 @@ func replaceTag(reference, tag string) string {
 		reference = reference[:colon]
 	}
 	return reference + ":" + tag
+}
+
+// isRegistryNotFoundOrUnauthorized reports whether err indicates a missing
+// repository/tag or missing registry authorization, which should be skipped
+// rather than reported as a check error.
+func isRegistryNotFoundOrUnauthorized(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	var transportErr *transport.Error
+	if errors.As(err, &transportErr) {
+		switch transportErr.StatusCode {
+		case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
+			return true
+		}
+	}
+
+	msg := err.Error()
+	for _, substr := range []string{
+		"NAME_UNKNOWN",
+		"UNAUTHORIZED",
+		"DENIED",
+		"status code 404",
+		"status code 401",
+		"status code 403",
+	} {
+		if strings.Contains(msg, substr) {
+			return true
+		}
+	}
+	return false
 }

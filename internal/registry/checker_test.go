@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 
 	"github.com/mikelorant/buoy/internal/semver"
 )
@@ -156,16 +158,17 @@ func TestCheckOneSemverUpgrades(t *testing.T) {
 			wantRemote:    digestNew,
 		},
 		{
-			name:      "semver upgrade without repo digests",
-			reference: "redis:7.0.0",
-			tags:      []string{"7.0.0", "7.2.0"},
+			name:        "semver upgrade with matching repo digest",
+			reference:   "redis:7.0.0",
+			repoDigests: []string{"redis@" + digestOld},
+			tags:        []string{"7.0.0", "7.2.0"},
 			digests: map[string]string{
 				"index.docker.io/library/redis:7.2.0": digestNew,
 			},
 			wantKind:      semver.UpdateMinor,
 			wantLatestTag: "7.2.0",
 			wantNewRef:    "redis:7.2.0",
-			wantCurrent:   "",
+			wantCurrent:   digestOld,
 			wantRemote:    digestNew,
 		},
 	}
@@ -332,6 +335,7 @@ func TestCheckOneSemverTagWithoutNewerVersion(t *testing.T) {
 		remoteDigest string
 		wantKind     semver.UpdateKind
 		wantNewRef   string
+		wantLists    int
 		wantHeads    int
 	}{
 		{
@@ -339,6 +343,7 @@ func TestCheckOneSemverTagWithoutNewerVersion(t *testing.T) {
 			repoDigests:  []string{"redis@" + digestOld},
 			remoteDigest: digestOld,
 			wantKind:     semver.UpdateNone,
+			wantLists:    1,
 			wantHeads:    1,
 		},
 		{
@@ -347,12 +352,14 @@ func TestCheckOneSemverTagWithoutNewerVersion(t *testing.T) {
 			remoteDigest: digestNew,
 			wantKind:     semver.UpdateDigest,
 			wantNewRef:   "redis:7.2.0",
+			wantLists:    1,
 			wantHeads:    1,
 		},
 		{
-			name:         "no local digest",
+			name:         "no local digest is skipped",
 			remoteDigest: digestNew,
-			wantKind:     semver.UpdateNone,
+			wantKind:     semver.UpdateSkipped,
+			wantLists:    0,
 			wantHeads:    0,
 		},
 	}
@@ -381,11 +388,143 @@ func TestCheckOneSemverTagWithoutNewerVersion(t *testing.T) {
 			if got.LatestTag != "7.2.0" {
 				t.Errorf("LatestTag = %q, want 7.2.0", got.LatestTag)
 			}
-			if len(fetcher.listCalls) != 1 {
-				t.Errorf("List called %d times, want 1", len(fetcher.listCalls))
+			if len(fetcher.listCalls) != tt.wantLists {
+				t.Errorf("List called %d times, want %d", len(fetcher.listCalls), tt.wantLists)
 			}
 			if len(fetcher.headCalls) != tt.wantHeads {
 				t.Errorf("Head called %d times, want %d", len(fetcher.headCalls), tt.wantHeads)
+			}
+		})
+	}
+}
+
+func TestCheckOneLocalSemverImageIsSkipped(t *testing.T) {
+	tests := []struct {
+		name        string
+		reference   string
+		repoDigests []string
+	}{
+		{
+			name:      "empty repo digests",
+			reference: "my-app:1.0.0",
+		},
+		{
+			name:        "only other repository digest",
+			reference:   "my-app:1.0.0",
+			repoDigests: []string{"example.com/other/my-app@" + digestOld},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fetcher := &fakeFetcher{}
+
+			got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+				Reference:   tt.reference,
+				RepoDigests: tt.repoDigests,
+			})
+
+			if got.Err != nil {
+				t.Fatalf("unexpected error: %v", got.Err)
+			}
+			if got.Kind != semver.UpdateSkipped {
+				t.Errorf("Kind = %v, want %v", got.Kind, semver.UpdateSkipped)
+			}
+			if len(fetcher.listCalls)+len(fetcher.headCalls) != 0 {
+				t.Errorf("registry was contacted for local image: list=%d head=%d", len(fetcher.listCalls), len(fetcher.headCalls))
+			}
+		})
+	}
+}
+
+func TestCheckOneRegistryNotFoundOrUnauthorizedIsSkipped(t *testing.T) {
+	tests := []struct {
+		name      string
+		reference string
+		fetcher   *fakeFetcher
+	}{
+		{
+			name:      "list 404 transport error",
+			reference: "nginx:1.0.0",
+			fetcher:   &fakeFetcher{listErr: &transport.Error{StatusCode: http.StatusNotFound}},
+		},
+		{
+			name:      "list 401 transport error",
+			reference: "nginx:1.0.0",
+			fetcher:   &fakeFetcher{listErr: &transport.Error{StatusCode: http.StatusUnauthorized}},
+		},
+		{
+			name:      "list 403 transport error",
+			reference: "nginx:1.0.0",
+			fetcher:   &fakeFetcher{listErr: &transport.Error{StatusCode: http.StatusForbidden}},
+		},
+		{
+			name:      "head 404 transport error for floating tag",
+			reference: "nginx:latest",
+			fetcher:   &fakeFetcher{headErr: &transport.Error{StatusCode: http.StatusNotFound}},
+		},
+		{
+			name:      "head 401 transport error for floating tag",
+			reference: "nginx:latest",
+			fetcher:   &fakeFetcher{headErr: &transport.Error{StatusCode: http.StatusUnauthorized}},
+		},
+		{
+			name:      "head 403 transport error for floating tag",
+			reference: "nginx:latest",
+			fetcher:   &fakeFetcher{headErr: &transport.Error{StatusCode: http.StatusForbidden}},
+		},
+		{
+			name:      "head 404 transport error for upgrade target",
+			reference: "nginx:1.0.0",
+			fetcher: &fakeFetcher{
+				tags:    map[string][]string{"index.docker.io/library/nginx": {"1.0.0", "1.1.0"}},
+				headErr: &transport.Error{StatusCode: http.StatusNotFound},
+			},
+		},
+		{
+			name:      "list NAME_UNKNOWN string error",
+			reference: "nginx:1.0.0",
+			fetcher:   &fakeFetcher{listErr: errors.New("NAME_UNKNOWN: repository name not known to registry")},
+		},
+		{
+			name:      "head UNAUTHORIZED string error",
+			reference: "nginx:latest",
+			fetcher:   &fakeFetcher{headErr: errors.New("UNAUTHORIZED: authentication required")},
+		},
+		{
+			name:      "head DENIED string error",
+			reference: "nginx:latest",
+			fetcher:   &fakeFetcher{headErr: errors.New("DENIED: requested access to the resource is denied")},
+		},
+		{
+			name:      "list status code 404 string error",
+			reference: "nginx:1.0.0",
+			fetcher:   &fakeFetcher{listErr: errors.New("GET https://example.com/v2/: unexpected status code 404 Not Found")},
+		},
+		{
+			name:      "head status code 401 string error",
+			reference: "nginx:latest",
+			fetcher:   &fakeFetcher{headErr: errors.New("HEAD https://example.com/v2/: unexpected status code 401 Unauthorized")},
+		},
+		{
+			name:      "head status code 403 string error",
+			reference: "nginx:latest",
+			fetcher:   &fakeFetcher{headErr: errors.New("HEAD https://example.com/v2/: unexpected status code 403 Forbidden")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := NewChecker(tt.fetcher).CheckOne(context.Background(), ImageInput{
+				Reference:   tt.reference,
+				RepoDigests: []string{"nginx@" + digestOld},
+			})
+
+			if got.Err != nil {
+				t.Fatalf("Err = %v, want nil", got.Err)
+			}
+			if got.Kind != semver.UpdateSkipped {
+				t.Errorf("Kind = %v, want %v", got.Kind, semver.UpdateSkipped)
 			}
 		})
 	}
@@ -423,6 +562,7 @@ func TestCheckOneDigestPinnedReferenceIsSkipped(t *testing.T) {
 
 func TestCheckOneErrors(t *testing.T) {
 	registryDown := errors.New("registry unavailable")
+	registryServerErr := &transport.Error{StatusCode: http.StatusInternalServerError}
 
 	tests := []struct {
 		name      string
@@ -455,6 +595,18 @@ func TestCheckOneErrors(t *testing.T) {
 				headErr: registryDown,
 			},
 			wantErr: registryDown,
+		},
+		{
+			name:      "list 500 transport error",
+			reference: "nginx:1.0.0",
+			fetcher:   &fakeFetcher{listErr: registryServerErr},
+			wantErr:   registryServerErr,
+		},
+		{
+			name:      "head 500 transport error",
+			reference: "nginx:latest",
+			fetcher:   &fakeFetcher{headErr: registryServerErr},
+			wantErr:   registryServerErr,
 		},
 	}
 
