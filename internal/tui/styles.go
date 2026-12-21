@@ -66,6 +66,7 @@ var (
 
 	styleTableHeader = lipgloss.NewStyle().
 				Bold(true).
+				Foreground(colorWhite).
 				Padding(0, 1)
 
 	styleTableCell = lipgloss.NewStyle().
