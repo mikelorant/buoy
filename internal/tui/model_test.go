@@ -1339,3 +1339,283 @@ func TestPullProgressStreamingAndBar(t *testing.T) {
 		t.Errorf("pulled = %v, want %v", got, wantPulled)
 	}
 }
+
+func TestFormatCheckboxAndCompactColumnWidth(t *testing.T) {
+	if got := stripANSI(FormatCheckbox(true, true)); got != "[x]" {
+		t.Errorf("FormatCheckbox(true, true) = %q, want %q", got, "[x]")
+	}
+	if got := FormatCheckbox(true, false); got != "[ ]" {
+		t.Errorf("FormatCheckbox(true, false) = %q, want %q", got, "[ ]")
+	}
+	if got := FormatCheckbox(false, false); got != "   " {
+		t.Errorf("FormatCheckbox(false, false) = %q, want %q", got, "   ")
+	}
+
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	m := NewModel(context.Background(), Options{
+		Runtime: &fakeRuntime{kind: runtime.KindDocker},
+		Checker: &fakeChecker{},
+		Icons:   true,
+		Now:     func() time.Time { return now },
+	})
+	m.state = stateReady
+	m.width = 140
+	m.cursor = 0
+	m.selected = map[int]bool{0: true}
+	m.rows = []Row{
+		{
+			Image: runtime.LocalImage{
+				Reference:   "nextcloud:25.0.13-apache",
+				Tag:         "25.0.13-apache",
+				Size:        "1.1GB",
+				Created:     now.Add(-2 * 24 * time.Hour).Format(time.RFC3339),
+				RepoDigests: []string{"nextcloud@sha256:aaa"},
+			},
+			Result: registry.CheckResult{
+				Reference:    "nextcloud:25.0.13-apache",
+				CurrentTag:   "25.0.13-apache",
+				LatestTag:    "31.0.0-apache",
+				NewReference: "nextcloud:31.0.0-apache",
+				Kind:         semver.UpdateMajor,
+			},
+		},
+		{
+			Image: runtime.LocalImage{
+				Reference:   "nginx:1.24.0",
+				Tag:         "1.24.0",
+				Size:        "187MB",
+				Created:     now.Add(-5 * time.Hour).Format(time.RFC3339),
+				RepoDigests: []string{"nginx@sha256:bbb"},
+			},
+			Result: registry.CheckResult{
+				Reference:    "nginx:1.24.0",
+				CurrentTag:   "1.24.0",
+				LatestTag:    "1.24.1",
+				NewReference: "nginx:1.24.1",
+				Kind:         semver.UpdatePatch,
+			},
+		},
+		{
+			Image: runtime.LocalImage{
+				Reference:   "redis:7.2.4",
+				Tag:         "7.2.4",
+				Size:        "130MB",
+				Created:     now.Add(-10 * 24 * time.Hour).Format(time.RFC3339),
+				RepoDigests: []string{"redis@sha256:ccc"},
+			},
+			Result: registry.CheckResult{
+				Reference:  "redis:7.2.4",
+				CurrentTag: "7.2.4",
+				LatestTag:  "7.2.4",
+				Kind:       semver.UpdateNone,
+			},
+		},
+	}
+
+	rendered := m.renderInteractiveTable(true)
+	header, data := tableHeaderAndDataRows(rendered)
+	if len(data) != 3 {
+		t.Fatalf("got %d rows, want 3\n%s", len(data), rendered)
+	}
+	if w := len([]rune(header[0])); w != 5 {
+		t.Errorf("header checkbox column width = %d (%q), want 5", w, header[0])
+	}
+	wantCol0 := []string{" [x] ", " [ ] ", "     "}
+	for i, row := range data {
+		if w := len([]rune(row[0])); w != 5 {
+			t.Errorf("row %d checkbox column width = %d (%q), want 5", i, w, row[0])
+		}
+		if row[0] != wantCol0[i] {
+			t.Errorf("row %d checkbox cell = %q, want %q", i, row[0], wantCol0[i])
+		}
+		if strings.Contains(row[0], ">") {
+			t.Errorf("row %d checkbox cell unexpectedly contains '>': %q", i, row[0])
+		}
+	}
+
+	// Verify cursor row uses background highlight (color 236) while preserving status foreground color.
+	var dataLines []string
+	for _, line := range strings.Split(rendered, "\n") {
+		plain := stripANSI(line)
+		if strings.HasPrefix(plain, "│") && strings.Contains(plain, "Major") {
+			dataLines = append(dataLines, line)
+		}
+	}
+	if len(dataLines) != 1 {
+		t.Fatalf("expected 1 cursor row line containing Major, got %d\n%s", len(dataLines), rendered)
+	}
+	if !strings.Contains(dataLines[0], "48;5;236") {
+		t.Errorf("cursor row missing background color 236 ANSI code: %q", dataLines[0])
+	}
+	if !strings.Contains(dataLines[0], "\x1b[31m") {
+		t.Errorf("cursor row STATUS column lost red foreground color ANSI code: %q", dataLines[0])
+	}
+}
+
+func TestFormatImageDisplay(t *testing.T) {
+	digests := []string{"repo@sha256:123456"}
+	cases := []struct {
+		name        string
+		ref         string
+		repoDigests []string
+		icons       bool
+		want        string
+	}{
+		{"icons false aws ecr", "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc:v1", digests, false, "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc"},
+		{"icons false ghcr", "ghcr.io/org/app:latest", digests, false, "ghcr.io/org/app"},
+		{"icons false docker library", "docker.io/library/nginx:latest", digests, false, "docker.io/library/nginx"},
+		{"icons false custom", "quay.io/foo/bar:1.0", digests, false, "quay.io/foo/bar"},
+		{"icons false local", "my-local-app:dev", nil, false, "my-local-app"},
+
+		{"local nil repoDigests", "my-local-app:dev", nil, true, glyphRegLocal + "my-local-app"},
+		{"local empty repoDigests with registry prefix", "ghcr.io/org/local-dev:1.0", []string{}, true, glyphRegLocal + "ghcr.io/org/local-dev"},
+
+		{"ghcr", "ghcr.io/org/app:latest", digests, true, glyphRegGitHub + "org/app"},
+		{"aws private ecr", "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/platform/api:2.1.0", digests, true, glyphRegAWS + "platform/api"},
+		{"aws public ecr", "public.ecr.aws/docker/library/nginx:1.25", digests, true, glyphRegAWS + "docker/library/nginx"},
+
+		{"docker.io library", "docker.io/library/redis:7.2.4", digests, true, glyphRegDocker + "redis"},
+		{"docker.io org", "docker.io/myorg/api:v2", digests, true, glyphRegDocker + "myorg/api"},
+		{"index.docker.io library", "index.docker.io/library/alpine:3.20", digests, true, glyphRegDocker + "alpine"},
+		{"index.docker.io org", "index.docker.io/myorg/worker:latest", digests, true, glyphRegDocker + "myorg/worker"},
+		{"unqualified single", "nginx:1.25", digests, true, glyphRegDocker + "nginx"},
+		{"unqualified org", "linuxserver/sonarr:latest", digests, true, glyphRegDocker + "linuxserver/sonarr"},
+
+		{"custom quay.io", "quay.io/coreos/etcd:v3.5.0", digests, true, "quay.io/coreos/etcd"},
+		{"custom localhost port", "localhost:5000/my-app:dev", digests, true, "localhost:5000/my-app"},
+		{"custom localhost", "localhost/my-app:dev", digests, true, "localhost/my-app"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FormatImageDisplay(tc.ref, tc.repoDigests, tc.icons); got != tc.want {
+				t.Errorf("FormatImageDisplay(%q, %v, %v) = %q, want %q", tc.ref, tc.repoDigests, tc.icons, got, tc.want)
+			}
+		})
+	}
+
+	// Ensure SortImages and SortEntries continue to sort naturally by repository name.
+	entries := []CheckEntry{
+		{Image: runtime.LocalImage{Reference: "ghcr.io/org/app10:1.0", Tag: "1.0", RepoDigests: digests}},
+		{Image: runtime.LocalImage{Reference: "123456789012.dkr.ecr.us-east-1.amazonaws.com/svc:1.0", Tag: "1.0", RepoDigests: digests}},
+		{Image: runtime.LocalImage{Reference: "ghcr.io/org/app2:1.0", Tag: "1.0", RepoDigests: digests}},
+	}
+	SortEntries(entries)
+	wantOrder := []string{
+		"123456789012.dkr.ecr.us-east-1.amazonaws.com/svc:1.0",
+		"ghcr.io/org/app2:1.0",
+		"ghcr.io/org/app10:1.0",
+	}
+	for i, want := range wantOrder {
+		if entries[i].Image.Reference != want {
+			t.Errorf("SortEntries[%d] = %q, want %q", i, entries[i].Image.Reference, want)
+		}
+	}
+}
+
+func TestTruncateTextAndSingleLineImageColumn(t *testing.T) {
+	if got := TruncateText("short", 10); got != "short" {
+		t.Errorf("TruncateText(short, 10) = %q, want %q", got, "short")
+	}
+	if got := TruncateText("exactly10!", 10); got != "exactly10!" {
+		t.Errorf("TruncateText(exactly10!, 10) = %q, want %q", got, "exactly10!")
+	}
+	if got := TruncateText("abcdefghij", 6); got != "abcde…" || lipgloss.Width(got) > 6 {
+		t.Errorf("TruncateText(abcdefghij, 6) = %q (width %d), want %q", got, lipgloss.Width(got), "abcde…")
+	}
+	if got := TruncateText("abcdef", 1); got != "…" {
+		t.Errorf("TruncateText(abcdef, 1) = %q, want %q", got, "…")
+	}
+	if got := TruncateText("a", 1); got != "a" {
+		t.Errorf("TruncateText(a, 1) = %q, want %q", got, "a")
+	}
+	if got := TruncateText("abcdef", 0); got != "" {
+		t.Errorf("TruncateText(abcdef, 0) = %q, want empty", got)
+	}
+	longAWS := glyphRegAWS + "very-long-organization-name/very-long-microservice-application-name"
+	truncAWS := TruncateText(longAWS, 24)
+	if !strings.HasSuffix(truncAWS, "…") || lipgloss.Width(truncAWS) > 24 {
+		t.Errorf("TruncateText(longAWS, 24) = %q (width %d), want suffix … and width <= 24", truncAWS, lipgloss.Width(truncAWS))
+	}
+
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	longRef1 := "123456789012.dkr.ecr.us-east-1.amazonaws.com/very-long-org-name/very-long-service-alpha-one:1.0.0"
+	longRef2 := "123456789012.dkr.ecr.us-east-1.amazonaws.com/very-long-org-name/very-long-service-beta-two:1.0.0"
+	entries := []CheckEntry{
+		{
+			Image: runtime.LocalImage{
+				ID:          "sha256:aaaa1111",
+				Reference:   longRef1,
+				Tag:         "1.0.0",
+				Size:        "200MB",
+				Created:     now.Add(-2 * time.Hour).Format(time.RFC3339),
+				RepoDigests: []string{longRef1 + "@sha256:1111"},
+			},
+			Result: registry.CheckResult{
+				Reference:    longRef1,
+				CurrentTag:   "1.0.0",
+				LatestTag:    "1.1.0",
+				NewReference: longRef1,
+				Kind:         semver.UpdateMinor,
+			},
+		},
+		{
+			Image: runtime.LocalImage{
+				ID:          "sha256:aaaa1111",
+				Reference:   longRef2,
+				Tag:         "1.0.0",
+				Size:        "200MB",
+				Created:     now.Add(-2 * time.Hour).Format(time.RFC3339),
+				RepoDigests: []string{longRef2 + "@sha256:2222"},
+			},
+			Result: registry.CheckResult{
+				Reference:  longRef2,
+				CurrentTag: "1.0.0",
+				LatestTag:  "1.0.0",
+				Kind:       semver.UpdateNone,
+			},
+		},
+	}
+
+	// Non-interactive RenderTableAt: single line per row, truncated with "…" before rail connector.
+	tableOut := RenderTableAt(entries, true, now)
+	_, data := tableHeaderAndDataRows(tableOut)
+	if len(data) != 2 {
+		t.Fatalf("RenderTableAt wrapped rows: got %d data lines, want 2\n%s", len(data), tableOut)
+	}
+	for i, row := range data {
+		imgCell := row[0]
+		idxEllipsis := strings.Index(imgCell, "…")
+		idxRail := strings.Index(imgCell, "──")
+		if idxEllipsis < 0 || idxRail < 0 || idxEllipsis > idxRail {
+			t.Errorf("row %d IMAGE cell %q expected truncation '…' before rail '──'", i, imgCell)
+		}
+	}
+
+	// Interactive table with constrained terminal width (m.width = 100): single line per row, rail intact.
+	m := NewModel(context.Background(), Options{
+		Runtime: &fakeRuntime{kind: runtime.KindDocker},
+		Checker: &fakeChecker{},
+		Icons:   true,
+		Now:     func() time.Time { return now },
+	})
+	m.state = stateReady
+	m.width = 100
+	m.rows = []Row{
+		{Image: entries[0].Image, Result: entries[0].Result},
+		{Image: entries[1].Image, Result: entries[1].Result},
+	}
+	interactive := m.renderInteractiveTable(true)
+	_, iData := tableHeaderAndDataRows(interactive)
+	if len(iData) != 2 {
+		t.Fatalf("renderInteractiveTable wrapped rows: got %d data lines, want 2\n%s", len(iData), interactive)
+	}
+	for i, row := range iData {
+		imgCell := row[1]
+		idxEllipsis := strings.Index(imgCell, "…")
+		idxRail := strings.Index(imgCell, "──")
+		if idxEllipsis < 0 || idxRail < 0 || idxEllipsis > idxRail {
+			t.Errorf("interactive row %d IMAGE cell %q expected truncation '…' before rail '──'", i, imgCell)
+		}
+	}
+}

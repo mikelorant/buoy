@@ -16,6 +16,11 @@ const (
 	glyphUpToDate = "\uf058 " // Nerd Font check-circle
 	glyphUnknown  = "\uf059 " // Nerd Font question-circle
 	glyphUpdate   = "\uf0aa " // Nerd Font arrow-circle-up
+
+	glyphRegLocal  = "\U000f0322 " // Nerd Font nf-md-laptop
+	glyphRegGitHub = "\U000f02a4 " // Nerd Font nf-md-github
+	glyphRegAWS    = "\U000f0e0f " // Nerd Font nf-md-aws
+	glyphRegDocker = "\U000f0868 " // Nerd Font nf-md-docker
 )
 
 // IsUpdatable reports whether kind represents an available update that can be pulled.
@@ -100,6 +105,78 @@ func ImageName(ref string) string {
 		return ref[:colon]
 	}
 	return ref
+}
+
+// FormatImageDisplay formats the image repository name for table display,
+// adding a Nerd Font registry glyph and shortening well-known registry hosts
+// when icons is true.
+func FormatImageDisplay(ref string, repoDigests []string, icons bool) string {
+	name := ImageName(ref)
+	if !icons || name == "" {
+		return name
+	}
+	if len(repoDigests) == 0 {
+		return glyphRegLocal + name
+	}
+
+	host, rest, hasSlash := strings.Cut(name, "/")
+	if !hasSlash {
+		return glyphRegDocker + name
+	}
+
+	switch {
+	case host == "ghcr.io":
+		return glyphRegGitHub + rest
+	case isAWSECRHost(host):
+		return glyphRegAWS + rest
+	case host == "docker.io" || host == "index.docker.io":
+		return glyphRegDocker + strings.TrimPrefix(rest, "library/")
+	case !hasRegistryHost(host):
+		return glyphRegDocker + name
+	default:
+		return name
+	}
+}
+
+func isAWSECRHost(host string) bool {
+	if host == "public.ecr.aws" {
+		return true
+	}
+	account, after, ok := strings.Cut(host, ".dkr.ecr.")
+	if !ok || account == "" {
+		return false
+	}
+	region, ok := strings.CutSuffix(after, ".amazonaws.com")
+	return ok && region != "" && !strings.Contains(region, ".")
+}
+
+func hasRegistryHost(firstSegment string) bool {
+	return strings.ContainsAny(firstSegment, ".:") || firstSegment == "localhost"
+}
+
+// TruncateText truncates s so its rendered display width is at most maxWidth,
+// appending "…" when truncated. Safe for maxWidth <= 1.
+func TruncateText(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxWidth {
+		return s
+	}
+	if maxWidth == 1 {
+		return "…"
+	}
+
+	target := maxWidth - lipgloss.Width("…")
+	var b strings.Builder
+	for _, r := range s {
+		cand := b.String() + string(r)
+		if lipgloss.Width(cand) > target {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String() + "…"
 }
 
 // ShortDigest returns a 7-character short hex digest from a "sha256:..." string.

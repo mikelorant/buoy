@@ -341,3 +341,72 @@ func TestCheckSubcommandSharedHashesAndTotals(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckSubcommandRegistryGlyphsAndTruncation(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	longGHCR := "ghcr.io/very-long-organization/very-long-repository-service-name-here:1.0.0"
+	ecrRef := "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc:2.0.0"
+	dockerRef := "docker.io/library/redis:7.2.4"
+	localRef := "my-local-dev:latest"
+
+	deps := cliDeps{
+		detectRuntime: func(_ context.Context, _ runtime.RuntimeKind) (runtime.Runtime, error) {
+			return &stubRuntime{
+				kind: runtime.KindDocker,
+				images: []runtime.LocalImage{
+					{Reference: longGHCR, Tag: "1.0.0", Size: "50MB", RepoDigests: []string{longGHCR + "@sha256:111"}},
+					{Reference: ecrRef, Tag: "2.0.0", Size: "80MB", RepoDigests: []string{ecrRef + "@sha256:222"}},
+					{Reference: dockerRef, Tag: "7.2.4", Size: "130MB", RepoDigests: []string{dockerRef + "@sha256:333"}},
+					{Reference: localRef, Tag: "latest", Size: "20MB", RepoDigests: nil},
+				},
+			}, nil
+		},
+		newChecker: func() tui.ImageChecker {
+			return &stubChecker{
+				results: []registry.CheckResult{
+					{Reference: longGHCR, CurrentTag: "1.0.0", LatestTag: "1.0.0", Kind: semver.UpdateNone},
+					{Reference: ecrRef, CurrentTag: "2.0.0", LatestTag: "2.1.0", NewReference: "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc:2.1.0", Kind: semver.UpdateMinor},
+					{Reference: dockerRef, CurrentTag: "7.2.4", LatestTag: "7.2.4", Kind: semver.UpdateNone},
+					{Reference: localRef, CurrentTag: "latest", Kind: semver.UpdateSkipped},
+				},
+			}
+		},
+		now: func() time.Time { return now },
+	}
+
+	var buf bytes.Buffer
+	cmd := newRootCmdWithDeps(deps)
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"check"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("check Execute() error = %v", err)
+	}
+	out := buf.String()
+
+	for _, want := range []string{
+		"\U000f0e0f team/svc",
+		"\U000f0868 redis",
+		"\U000f0322 my-local-dev",
+		"\U000f02a4 very-long-organization/",
+		"…",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("check output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "123456789012.dkr.ecr") || strings.Contains(out, "docker.io/library/") {
+		t.Errorf("check output did not shorten registry hosts:\n%s", out)
+	}
+
+	// Ensure every image stays on a single data row (4 data rows + 1 header row = 5 '│'-bordered lines).
+	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	rowLines := 0
+	for _, line := range strings.Split(ansiRe.ReplaceAllString(out, ""), "\n") {
+		if strings.HasPrefix(line, "│") && strings.HasSuffix(line, "│") {
+			rowLines++
+		}
+	}
+	if rowLines != 5 {
+		t.Errorf("got %d table content lines, want 5 (1 header + 4 single-line rows)\n%s", rowLines, out)
+	}
+}

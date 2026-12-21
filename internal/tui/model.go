@@ -943,37 +943,71 @@ func (m Model) renderPullProgress() string {
 	return styleBox.Render(strings.Join(lines, "\n"))
 }
 
+const (
+	defaultImageMaxWidth = 40
+	minImageMaxWidth     = 20
+	maxImageMaxWidth     = 48
+	linkRailReserve      = 6
+)
+
+func computeImageMaxWidth(termWidth, otherColsWidth, numCols int, hasSharedIDs bool) int {
+	if termWidth <= 0 {
+		return defaultImageMaxWidth
+	}
+	overhead := (numCols + 1) + numCols*2 + otherColsWidth
+	if hasSharedIDs {
+		overhead += linkRailReserve
+	}
+	avail := termWidth - overhead
+	if avail < minImageMaxWidth {
+		return minImageMaxWidth
+	}
+	if avail > maxImageMaxWidth {
+		return maxImageMaxWidth
+	}
+	return avail
+}
+
 func (m Model) renderInteractiveTable(showCursor bool) string {
 	now := m.now()
-	linkRows := make([]LinkRow, len(m.rows))
-	for i, row := range m.rows {
-		ref := row.Result.Reference
-		if ref == "" {
-			ref = row.Image.Reference
-		}
-		linkRows[i] = LinkRow{
-			ImageName: ImageName(ref),
-			ImageID:   row.Image.ID,
-		}
-	}
-	links := RenderLinks(linkRows)
 
-	rows := make([][]string, len(m.rows))
+	type rowCols struct {
+		check  string
+		size   string
+		age    string
+		tag    string
+		latest string
+		status string
+	}
+
+	cols := make([]rowCols, len(m.rows))
+	idCounts := make(map[string]int, len(m.rows))
+	hasSharedIDs := false
+
+	maxSize := lipgloss.Width("SIZE")
+	maxAge := lipgloss.Width("AGE")
+	maxTag := lipgloss.Width("TAG")
+	maxLatest := lipgloss.Width("LATEST")
+	maxStatus := lipgloss.Width("STATUS")
+
 	for i, row := range m.rows {
 		res := row.Result
 		updatable := !row.Checking && IsUpdatable(res.Kind)
 
-		prefix := "  "
-		if showCursor && i == m.cursor {
-			prefix = "> "
-		}
-		checkCol := prefix + FormatCheckbox(updatable, m.selected[i])
-
+		checkCol := FormatCheckbox(updatable, m.selected[i])
 		sizeCol := FormatSize(row.Image.Size)
-		if links.IsDuplicate[i] && sizeCol != "-" {
-			sizeCol += "*"
+		if id := normalizeImageID(row.Image.ID); id != "" {
+			idCounts[id]++
+			if idCounts[id] >= 2 {
+				hasSharedIDs = true
+				if sizeCol != "-" {
+					sizeCol += "*"
+				}
+			}
 		}
 
+		ageCol := FormatAge(row.Image.Created, now)
+		tagCol := FormatTag(res)
 		latestCol := FormatLatest(res)
 		statusCol := FormatStatus(res.Kind, m.icons)
 		if row.Checking {
@@ -983,34 +1017,75 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 			statusCol = m.formatPullStatus(ps)
 		}
 
+		cols[i] = rowCols{
+			check:  checkCol,
+			size:   sizeCol,
+			age:    ageCol,
+			tag:    tagCol,
+			latest: latestCol,
+			status: statusCol,
+		}
+
+		maxSize = max(maxSize, lipgloss.Width(sizeCol))
+		maxAge = max(maxAge, lipgloss.Width(ageCol))
+		maxTag = max(maxTag, lipgloss.Width(tagCol))
+		maxLatest = max(maxLatest, lipgloss.Width(latestCol))
+		maxStatus = max(maxStatus, lipgloss.Width(statusCol))
+	}
+
+	otherWidth := 3 + maxSize + maxAge + maxTag + maxLatest + maxStatus
+	maxImgWidth := computeImageMaxWidth(m.width, otherWidth, 7, hasSharedIDs)
+
+	linkRows := make([]LinkRow, len(m.rows))
+	for i, row := range m.rows {
+		ref := row.Image.Reference
+		if ref == "" {
+			ref = row.Result.Reference
+		}
+		display := FormatImageDisplay(ref, row.Image.RepoDigests, m.icons)
+		linkRows[i] = LinkRow{
+			ImageName: TruncateText(display, maxImgWidth),
+			ImageID:   row.Image.ID,
+		}
+	}
+	links := RenderLinks(linkRows)
+
+	rows := make([][]string, len(m.rows))
+	for i := range m.rows {
 		rows[i] = []string{
-			checkCol,
+			cols[i].check,
 			links.ImageCells[i],
-			sizeCol,
-			FormatAge(row.Image.Created, now),
-			FormatTag(res),
-			latestCol,
-			statusCol,
+			cols[i].size,
+			cols[i].age,
+			cols[i].tag,
+			cols[i].latest,
+			cols[i].status,
 		}
 	}
 
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
+		Wrap(false).
 		Headers("", "IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			if row == table.HeaderRow {
-				if col == 2 {
-					return styleTableHeader.Align(lipgloss.Right)
+				style := styleTableHeader
+				if col == 0 {
+					style = style.Width(5).MaxWidth(5)
+				} else if col == 2 {
+					style = style.Align(lipgloss.Right)
 				}
-				return styleTableHeader
+				return style
 			}
 			style := styleTableCell
 			if showCursor && row == m.cursor {
 				style = style.Inherit(styleCursorRow)
 			}
-			if col == 2 {
+			if col == 0 {
+				style = style.Width(5).MaxWidth(5)
+			} else if col == 2 {
 				style = style.Align(lipgloss.Right)
 			}
 			return style
@@ -1319,16 +1394,18 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 	sorted := append([]CheckEntry(nil), entries...)
 	SortEntries(sorted)
 
+	maxImgWidth := computeImageMaxWidth(0, 0, 6, false)
 	images := make([]runtime.LocalImage, len(sorted))
 	linkRows := make([]LinkRow, len(sorted))
 	for i, entry := range sorted {
 		images[i] = entry.Image
-		ref := entry.Result.Reference
+		ref := entry.Image.Reference
 		if ref == "" {
-			ref = entry.Image.Reference
+			ref = entry.Result.Reference
 		}
+		display := FormatImageDisplay(ref, entry.Image.RepoDigests, icons)
 		linkRows[i] = LinkRow{
-			ImageName: ImageName(ref),
+			ImageName: TruncateText(display, maxImgWidth),
 			ImageID:   entry.Image.ID,
 		}
 	}
@@ -1354,6 +1431,7 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
+		Wrap(false).
 		Headers("IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
