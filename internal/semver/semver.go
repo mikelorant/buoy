@@ -58,11 +58,13 @@ type ParsedTag struct {
 	// Prerelease reports whether the suffix starts with a prerelease marker
 	// such as -rc1, -alpha, -beta or -dev.
 	Prerelease bool
+
+	prerelease string
 }
 
 var (
 	tagPattern        = regexp.MustCompile(`^(v?)(\d+(?:\.\d+)?(?:\.\d+)?)([-+._].*)?$`)
-	prereleasePattern = regexp.MustCompile(`^([-+._](?:rc|alpha|beta|dev|preview|pre)(?:[-.]?\d+)?)(?:$|[-.+_])`)
+	prereleasePattern = regexp.MustCompile(`^([-+._](rc|alpha|beta|dev|preview|pre)(?:[-.]?(\d+))?)(?:$|[-.+_])`)
 )
 
 // ParseTag splits a container tag into a numeric version and a suffix. It
@@ -82,13 +84,23 @@ func ParseTag(tag string) (ParsedTag, bool) {
 		return ParsedTag{}, false
 	}
 
+	suffix := m[3]
+	var prerelease string
+	if pm := prereleasePattern.FindStringSubmatch(strings.ToLower(suffix)); pm != nil {
+		prerelease = pm[2]
+		if pm[3] != "" {
+			prerelease += "." + pm[3]
+		}
+	}
+
 	return ParsedTag{
 		Raw:        tag,
 		HasV:       m[1] == "v",
 		Version:    version,
-		Suffix:     m[3],
+		Suffix:     suffix,
 		Parts:      parts,
-		Prerelease: prereleasePattern.MatchString(strings.ToLower(m[3])),
+		Prerelease: prerelease != "",
+		prerelease: prerelease,
 	}, true
 }
 
@@ -130,10 +142,10 @@ func FindBestUpgrade(currentTag string, candidateTags []string) (bestTag string,
 		if candidate.variant() != current.variant() {
 			continue
 		}
-		if !candidate.Version.GreaterThan(current.Version) {
+		if !isNewer(candidate, current) {
 			continue
 		}
-		if best.Version == nil || candidate.Version.GreaterThan(best.Version) {
+		if best.Version == nil || isNewer(candidate, best) {
 			best = candidate
 		}
 	}
@@ -152,4 +164,48 @@ func FindBestUpgrade(currentTag string, candidateTags []string) (bestTag string,
 	}
 
 	return best.Raw, kind
+}
+
+// isNewer reports whether a is strictly newer than b.
+func isNewer(a, b ParsedTag) bool {
+	if cmp := a.Version.Compare(b.Version); cmp != 0 {
+		return cmp > 0
+	}
+	if a.Prerelease != b.Prerelease {
+		return !a.Prerelease
+	}
+	if !a.Prerelease {
+		return false
+	}
+	return comparePrerelease(a.prerelease, b.prerelease) > 0
+}
+
+func comparePrerelease(a, b string) int {
+	aLabel, aNum, aHasNum := strings.Cut(a, ".")
+	bLabel, bNum, bHasNum := strings.Cut(b, ".")
+	if aLabel != bLabel {
+		return strings.Compare(aLabel, bLabel)
+	}
+	if aHasNum != bHasNum {
+		if aHasNum {
+			return 1
+		}
+		return -1
+	}
+	if !aHasNum {
+		return 0
+	}
+	return compareNumericStrings(aNum, bNum)
+}
+
+func compareNumericStrings(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if len(a) != len(b) {
+		if len(a) > len(b) {
+			return 1
+		}
+		return -1
+	}
+	return strings.Compare(a, b)
 }
