@@ -769,26 +769,27 @@ func (m Model) renderHeader() string {
 func (m Model) renderScanning() string {
 	var b strings.Builder
 	progress := fmt.Sprintf("Checking local images... (%d/%d)", m.scanDone, m.scanTotal)
-	b.WriteString(fmt.Sprintf("%s %s\n", m.spinner.View(), progress))
-	if len(m.rows) > 0 {
-		b.WriteString("\n")
-		b.WriteString(m.renderInteractiveTable(true))
-		if total := FormatBottomTotal(m.images()); total != "" {
-			b.WriteString("\n")
-			b.WriteString(styleSubtitle.Render(total))
-		}
-		b.WriteString("\n\n")
-		b.WriteString(m.renderDetailPanel())
-		if m.banner != "" {
-			b.WriteString("\n\n")
-			b.WriteString(styleBannerWarn.Render(m.banner))
-		}
-		b.WriteString("\n\n")
-		b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [q] quit"))
+	if len(m.rows) == 0 {
+		b.WriteString(fmt.Sprintf("%s %s\n\n", m.spinner.View(), progress))
+		b.WriteString(styleHelp.Render("[q] quit"))
 		return b.String()
 	}
-	b.WriteString("\n")
-	b.WriteString(styleHelp.Render("[q] quit"))
+
+	b.WriteString(m.renderInteractiveTable(true))
+	if total := FormatBottomTotal(m.images()); total != "" {
+		b.WriteString("\n")
+		b.WriteString(styleSubtitle.Render(total))
+	}
+	b.WriteString("\n\n")
+	b.WriteString(m.renderDetailPanel())
+	b.WriteString("\n\n")
+	b.WriteString(fmt.Sprintf("%s %s", m.spinner.View(), progress))
+	if m.banner != "" {
+		b.WriteString("\n\n")
+		b.WriteString(styleBannerWarn.Render(m.banner))
+	}
+	b.WriteString("\n\n")
+	b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [q] quit"))
 	return b.String()
 }
 

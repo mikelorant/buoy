@@ -414,6 +414,15 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 		Now:     func() time.Time { return now },
 	})
 
+	// Initial scanning view with 0 rows still renders checking status and quit help.
+	initialView := stripANSI(m.View().Content)
+	if !strings.Contains(initialView, "Checking local images... (0/0)") {
+		t.Fatalf("initial scanning view missing checking status:\n%s", initialView)
+	}
+	if !strings.Contains(initialView, "[q] quit") {
+		t.Fatalf("initial scanning view missing quit help:\n%s", initialView)
+	}
+
 	// Step 1: scanImagesMsg arrives with unsorted images -> sorted and pre-populated with Checking: true.
 	next, _ := m.Update(scanImagesMsg{
 		images: []runtime.LocalImage{
@@ -445,6 +454,18 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 		}
 	}
 	assertHeaderOrder(t, scanView, []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS"})
+
+	plainScanView := stripANSI(scanView)
+	idxTable := strings.Index(plainScanView, "╭")
+	idxDetail := strings.Index(plainScanView, "What will change")
+	idxChecking := strings.Index(plainScanView, "Checking local images... (0/2)")
+	idxHelp := strings.Index(plainScanView, "[↑/↓ j/k] move")
+	if idxTable < 0 || idxDetail < 0 || idxChecking < 0 || idxHelp < 0 {
+		t.Fatalf("scanning view missing expected sections (table=%d detail=%d checking=%d help=%d):\n%s", idxTable, idxDetail, idxChecking, idxHelp, plainScanView)
+	}
+	if !(idxTable < idxDetail && idxDetail < idxChecking && idxChecking < idxHelp) {
+		t.Errorf("scanning view sections out of order (table=%d, detail=%d, checking=%d, help=%d):\n%s", idxTable, idxDetail, idxChecking, idxHelp, plainScanView)
+	}
 
 	// Cannot select row while still checking.
 	next, _ = m.Update(keySpecial(tea.KeySpace))
@@ -506,6 +527,14 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	}
 	if !m.selected[1] || m.cursor != 1 {
 		t.Fatalf("expected cursor=1 and selected[1]=true preserved across scanDoneMsg, got cursor=%d selected=%v", m.cursor, m.selected)
+	}
+	plainReadyView := stripANSI(m.View().Content)
+	idxReadyTable := strings.Index(plainReadyView, "╭")
+	if idxReadyTable < 0 {
+		t.Fatalf("ready view missing table:\n%s", plainReadyView)
+	}
+	if scanOffset, readyOffset := strings.Count(plainScanView[:idxTable], "\n"), strings.Count(plainReadyView[:idxReadyTable], "\n"); scanOffset != readyOffset {
+		t.Errorf("table top line offset changed from scanning (%d) to ready (%d)", scanOffset, readyOffset)
 	}
 }
 
