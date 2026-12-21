@@ -1,0 +1,6 @@
+.worktrees/
+.scratch/
+bin/
+/buoy
+coverage.out
+.DS_Store
