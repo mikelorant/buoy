@@ -121,6 +121,62 @@ func (f *flexString) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// sizeString decodes a JSON string or integer byte count as raw text.
+type sizeString string
+
+func (s *sizeString) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if bytes.Equal(b, []byte("null")) {
+		*s = ""
+		return nil
+	}
+	if len(b) > 0 && b[0] == '"' {
+		var str string
+		if err := json.Unmarshal(b, &str); err != nil {
+			return err
+		}
+		*s = sizeString(str)
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*s = sizeString(strconv.FormatInt(n, 10))
+	return nil
+}
+
+// formatImageSize formats a raw Docker size string (passed through trimmed)
+// or Podman integer byte count (formatted in decimal SI units).
+func formatImageSize(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return raw
+	}
+	const (
+		kb = 1000
+		mb = 1000 * kb
+		gb = 1000 * mb
+		tb = 1000 * gb
+	)
+	switch {
+	case n >= tb:
+		return fmt.Sprintf("%.1fTB", float64(n)/tb)
+	case n >= gb:
+		return fmt.Sprintf("%.1fGB", float64(n)/gb)
+	case n >= mb:
+		return fmt.Sprintf("%.0fMB", float64(n)/mb)
+	case n >= kb:
+		return fmt.Sprintf("%.0fkB", float64(n)/kb)
+	default:
+		return fmt.Sprintf("%dB", n)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Reference helpers
 // ---------------------------------------------------------------------------
@@ -177,6 +233,8 @@ type imageRecord struct {
 	Digest      string
 	CreatedAt   string
 	Created     flexString
+	Size        sizeString
+	VirtualSize sizeString
 	RepoTags    stringList
 	RepoDigests stringList
 }
@@ -198,6 +256,11 @@ func (r *cliRuntime) ListImages(ctx context.Context) ([]LocalImage, error) {
 		if created == "" {
 			created = string(rec.Created)
 		}
+		rawSize := string(rec.Size)
+		if rawSize == "" {
+			rawSize = string(rec.VirtualSize)
+		}
+		size := formatImageSize(rawSize)
 
 		var digests []string
 		for _, d := range rec.RepoDigests {
@@ -227,6 +290,7 @@ func (r *cliRuntime) ListImages(ctx context.Context) ([]LocalImage, error) {
 				Tag:         tag,
 				RepoDigests: digests,
 				Created:     created,
+				Size:        size,
 			})
 		}
 	}

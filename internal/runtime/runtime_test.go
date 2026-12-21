@@ -158,8 +158,8 @@ func newTestRuntime(kind RuntimeKind, responses map[string]fakeResponse) (*cliRu
 }
 
 func TestListImagesDockerNDJSON(t *testing.T) {
-	out := `{"Containers":"N/A","CreatedAt":"2023-05-01 10:00:00 +0000 UTC","Digest":"sha256:d1","ID":"sha256:aaa","Repository":"nextcloud","Tag":"25.0.13-apache"}
-{"Containers":"N/A","CreatedAt":"2023-05-01 10:00:00 +0000 UTC","Digest":"sha256:d2","ID":"sha256:aaa","Repository":"nextcloud","Tag":"latest"}
+	out := `{"Containers":"N/A","CreatedAt":"2023-05-01 10:00:00 +0000 UTC","Digest":"sha256:d1","ID":"sha256:aaa","Repository":"nextcloud","Size":"512MB","Tag":"25.0.13-apache"}
+{"Containers":"N/A","CreatedAt":"2023-05-01 10:00:00 +0000 UTC","Digest":"sha256:d2","ID":"sha256:aaa","Repository":"nextcloud","Size":"512MB","Tag":"latest"}
 {"CreatedAt":"2023-04-01 10:00:00 +0000 UTC","Digest":"\u003cnone\u003e","ID":"sha256:bbb","Repository":"\u003cnone\u003e","Tag":"\u003cnone\u003e"}
 {"CreatedAt":"2023-03-01 10:00:00 +0000 UTC","Digest":"\u003cnone\u003e","ID":"sha256:ccc","Repository":"registry.example.com:5000/team/app","Tag":"1.0"}
 `
@@ -172,11 +172,11 @@ func TestListImagesDockerNDJSON(t *testing.T) {
 	want := []LocalImage{
 		{
 			ID: "sha256:aaa", Reference: "nextcloud:25.0.13-apache", Repository: "nextcloud", Tag: "25.0.13-apache",
-			RepoDigests: []string{"nextcloud@sha256:d1"}, Created: "2023-05-01 10:00:00 +0000 UTC",
+			RepoDigests: []string{"nextcloud@sha256:d1"}, Created: "2023-05-01 10:00:00 +0000 UTC", Size: "512MB",
 		},
 		{
 			ID: "sha256:aaa", Reference: "nextcloud:latest", Repository: "nextcloud", Tag: "latest",
-			RepoDigests: []string{"nextcloud@sha256:d2"}, Created: "2023-05-01 10:00:00 +0000 UTC",
+			RepoDigests: []string{"nextcloud@sha256:d2"}, Created: "2023-05-01 10:00:00 +0000 UTC", Size: "512MB",
 		},
 		{
 			ID: "sha256:ccc", Reference: "registry.example.com:5000/team/app:1.0",
@@ -191,10 +191,12 @@ func TestListImagesDockerNDJSON(t *testing.T) {
 func TestListImagesPodmanArray(t *testing.T) {
 	out := `[
  {"Id":"aaa","RepoTags":["docker.io/library/nextcloud:25.0.13-apache","docker.io/library/nextcloud:25"],
-  "RepoDigests":["docker.io/library/nextcloud@sha256:d1"],"Created":1682935200,"CreatedAt":""},
- {"Id":"bbb","RepoTags":null,"RepoDigests":[],"Created":1680000000},
+  "RepoDigests":["docker.io/library/nextcloud@sha256:d1"],"Created":1682935200,"CreatedAt":"","Size":123456789},
+ {"Id":"bbb","RepoTags":null,"RepoDigests":[],"Created":1680000000,"Size":456},
  {"Id":"ccc","RepoTags":["\u003cnone\u003e:\u003cnone\u003e"],"Created":1680000000},
- {"Id":"ddd","RepoTags":["ghcr.io/org/tool:v2"],"RepoDigests":["ghcr.io/org/tool@sha256:d4"],"CreatedAt":"2023-02-01T00:00:00Z"}
+ {"Id":"ddd","RepoTags":["ghcr.io/org/tool:v2"],"RepoDigests":["ghcr.io/org/tool@sha256:d4"],"CreatedAt":"2023-02-01T00:00:00Z","Size":0},
+ {"Id":"eee","RepoTags":["alpine:3.19"],"CreatedAt":"2023-02-01T00:00:00Z"},
+ {"Id":"fff","RepoTags":["busybox:1.36"],"CreatedAt":"2023-02-01T00:00:00Z","VirtualSize":1234567890}
 ]`
 	rt, _ := newTestRuntime(KindPodman, map[string]fakeResponse{imagesCmdPodman: {out: out}})
 
@@ -206,19 +208,50 @@ func TestListImagesPodmanArray(t *testing.T) {
 	want := []LocalImage{
 		{
 			ID: "aaa", Reference: "nextcloud:25.0.13-apache", Repository: "nextcloud", Tag: "25.0.13-apache",
-			RepoDigests: []string{"nextcloud@sha256:d1"}, Created: created,
+			RepoDigests: []string{"nextcloud@sha256:d1"}, Created: created, Size: "123MB",
 		},
 		{
 			ID: "aaa", Reference: "nextcloud:25", Repository: "nextcloud", Tag: "25",
-			RepoDigests: []string{"nextcloud@sha256:d1"}, Created: created,
+			RepoDigests: []string{"nextcloud@sha256:d1"}, Created: created, Size: "123MB",
 		},
 		{
 			ID: "ddd", Reference: "ghcr.io/org/tool:v2", Repository: "ghcr.io/org/tool", Tag: "v2",
-			RepoDigests: []string{"ghcr.io/org/tool@sha256:d4"}, Created: "2023-02-01T00:00:00Z",
+			RepoDigests: []string{"ghcr.io/org/tool@sha256:d4"}, Created: "2023-02-01T00:00:00Z", Size: "0B",
+		},
+		{
+			ID: "eee", Reference: "alpine:3.19", Repository: "alpine", Tag: "3.19",
+			Created: "2023-02-01T00:00:00Z",
+		},
+		{
+			ID: "fff", Reference: "busybox:1.36", Repository: "busybox", Tag: "1.36",
+			Created: "2023-02-01T00:00:00Z", Size: "1.2GB",
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ListImages() =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestFormatImageSize(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "", want: ""},
+		{raw: "   ", want: ""},
+		{raw: " 234MB ", want: "234MB"},
+		{raw: "512MB", want: "512MB"},
+		{raw: "0", want: "0B"},
+		{raw: "512", want: "512B"},
+		{raw: "1500", want: "2kB"},
+		{raw: "123456789", want: "123MB"},
+		{raw: "1234567890", want: "1.2GB"},
+		{raw: "1500000000000", want: "1.5TB"},
+	}
+	for _, tt := range tests {
+		if got := formatImageSize(tt.raw); got != tt.want {
+			t.Errorf("formatImageSize(%q) = %q, want %q", tt.raw, got, tt.want)
+		}
 	}
 }
 

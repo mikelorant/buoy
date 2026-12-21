@@ -30,6 +30,7 @@ type LocalImage struct {
 	Tag         string
 	RepoDigests []string
 	Created     string
+	Size        string
 }
 
 // ContainerInfo describes a container known to the runtime.
