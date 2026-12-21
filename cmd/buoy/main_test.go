@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -158,10 +160,26 @@ func TestCheckSubcommandTableAndJSON(t *testing.T) {
 		t.Fatalf("check Execute() error = %v", err)
 	}
 	tableOut := tableBuf.String()
-	for _, want := range []string{"IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "3 days ago", "Major", "redis", "130MB", "45 minutes ago", "Up to date"} {
+	for _, want := range []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "3 days ago", "Major", "redis", "130MB", "45 minutes ago", "Up to date"} {
 		if !strings.Contains(tableOut, want) {
 			t.Errorf("check table output missing %q:\n%s", want, tableOut)
 		}
+	}
+	wantCols := []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"}
+	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	var headerCols []string
+	for _, line := range strings.Split(ansiRe.ReplaceAllString(tableOut, ""), "\n") {
+		if !strings.HasPrefix(line, "│") || !strings.HasSuffix(line, "│") {
+			continue
+		}
+		trimmed := strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│")
+		for _, cell := range strings.Split(trimmed, "│") {
+			headerCols = append(headerCols, strings.TrimSpace(cell))
+		}
+		break
+	}
+	if !reflect.DeepEqual(headerCols, wantCols) {
+		t.Errorf("check table header columns = %v, want %v\n%s", headerCols, wantCols, tableOut)
 	}
 	if strings.Index(tableOut, "nextcloud") > strings.Index(tableOut, "redis") {
 		t.Errorf("expected nextcloud before redis in naturally sorted table:\n%s", tableOut)

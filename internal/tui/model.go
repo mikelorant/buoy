@@ -792,10 +792,10 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 		rows[i] = []string{
 			checkCol,
 			ImageName(ref),
-			FormatCurrent(res),
-			latestCol,
 			FormatSize(row.Image.Size),
 			FormatAge(row.Image.Created, now),
+			FormatCurrent(res),
+			latestCol,
 			statusCol,
 		}
 	}
@@ -803,16 +803,23 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
-		Headers("", "IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS").
+		Headers("", "IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			if row == table.HeaderRow {
+				if col == 2 {
+					return styleTableHeader.Align(lipgloss.Right)
+				}
 				return styleTableHeader
 			}
+			style := styleTableCell
 			if showCursor && row == m.cursor {
-				return styleTableCell.Inherit(styleCursorRow)
+				style = style.Inherit(styleCursorRow)
 			}
-			return styleTableCell
+			if col == 2 {
+				style = style.Align(lipgloss.Right)
+			}
+			return style
 		})
 
 	if m.width > 0 {
@@ -911,10 +918,10 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 		}
 		rows[i] = []string{
 			ImageName(ref),
-			FormatCurrent(res),
-			FormatLatest(res),
 			FormatSize(entry.Image.Size),
 			FormatAge(entry.Image.Created, now),
+			FormatCurrent(res),
+			FormatLatest(res),
 			FormatStatus(res.Kind, icons),
 		}
 	}
@@ -922,11 +929,17 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
-		Headers("IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS").
+		Headers("IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			if row == table.HeaderRow {
+				if col == 1 {
+					return styleTableHeader.Align(lipgloss.Right)
+				}
 				return styleTableHeader
+			}
+			if col == 1 {
+				return styleTableCell.Align(lipgloss.Right)
 			}
 			return styleTableCell
 		})

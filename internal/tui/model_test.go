@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -384,11 +385,12 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	}
 
 	scanView := m.View().Content
-	for _, want := range []string{"IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking..."} {
+	for _, want := range []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking..."} {
 		if !strings.Contains(scanView, want) {
 			t.Errorf("scanning view missing %q:\n%s", want, scanView)
 		}
 	}
+	assertHeaderOrder(t, scanView, []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"})
 
 	// Cannot select row while still checking.
 	next, _ = m.Update(keySpecial(tea.KeySpace))
@@ -755,11 +757,12 @@ func TestRenderTable(t *testing.T) {
 	}
 
 	out := RenderTableAt(entries, true, now)
-	for _, want := range []string{"IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "45 minutes ago", "130MB", "2 weeks ago", "latest (1111111)", "latest (2222222)", "Up to date", "╭", "╯"} {
+	for _, want := range []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "45 minutes ago", "130MB", "2 weeks ago", "latest (1111111)", "latest (2222222)", "Up to date", "╭", "╯"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("RenderTableAt output missing %q:\n%s", want, out)
 		}
 	}
+	assertHeaderOrder(t, out, []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"})
 	if strings.Contains(out, "TIME") {
 		t.Errorf("RenderTableAt output unexpectedly contains TIME column:\n%s", out)
 	}
@@ -776,4 +779,152 @@ func TestRenderTable(t *testing.T) {
 	if strings.Contains(outNoIcons, glyphUpdate) || strings.Contains(outNoIcons, glyphUpToDate) {
 		t.Errorf("RenderTable(icons=false) unexpectedly contains glyphs:\n%s", outNoIcons)
 	}
+}
+
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+func stripANSI(s string) string {
+	return ansiRe.ReplaceAllString(s, "")
+}
+
+func tableHeaderAndDataRows(rendered string) (header []string, data [][]string) {
+	for _, rawLine := range strings.Split(stripANSI(rendered), "\n") {
+		if !strings.HasPrefix(rawLine, "│") || !strings.HasSuffix(rawLine, "│") {
+			continue
+		}
+		trimmed := strings.TrimPrefix(rawLine, "│")
+		trimmed = strings.TrimSuffix(trimmed, "│")
+		cells := strings.Split(trimmed, "│")
+		if header == nil {
+			header = cells
+		} else {
+			data = append(data, cells)
+		}
+	}
+	return header, data
+}
+
+func assertHeaderOrder(t *testing.T, rendered string, wantHeaders []string) {
+	t.Helper()
+	header, _ := tableHeaderAndDataRows(rendered)
+	if len(header) < len(wantHeaders) {
+		t.Fatalf("expected at least %d header cells, got %v\n%s", len(wantHeaders), header, rendered)
+	}
+	// Match non-empty header labels in order from left to right.
+	var got []string
+	for _, cell := range header {
+		if trimmed := strings.TrimSpace(cell); trimmed != "" {
+			got = append(got, trimmed)
+		}
+	}
+	if !reflect.DeepEqual(got, wantHeaders) {
+		t.Errorf("header column order = %v, want %v\n%s", got, wantHeaders, rendered)
+	}
+}
+
+func assertColumnRightAligned(t *testing.T, rendered string, colIdx int, wantValues []string) {
+	t.Helper()
+	_, data := tableHeaderAndDataRows(rendered)
+	if len(data) != len(wantValues) {
+		t.Fatalf("got %d data rows, want %d\n%s", len(data), len(wantValues), rendered)
+	}
+	var expectedWidth int
+	for i, row := range data {
+		if colIdx >= len(row) {
+			t.Fatalf("row %d has %d columns, want colIdx %d", i, len(row), colIdx)
+		}
+		cell := row[colIdx]
+		if i == 0 {
+			expectedWidth = len([]rune(cell))
+		} else if len([]rune(cell)) != expectedWidth {
+			t.Errorf("row %d cell %q width = %d, want %d", i, cell, len([]rune(cell)), expectedWidth)
+		}
+		// Right-aligned with Padding(0, 1): ends with "<val> " and any extra space is on the left.
+		wantSuffix := wantValues[i] + " "
+		if !strings.HasSuffix(cell, wantSuffix) {
+			t.Errorf("row %d size cell = %q, want right-aligned suffix %q\n%s", i, cell, wantSuffix, rendered)
+		}
+		prefix := strings.TrimSuffix(cell, wantSuffix)
+		if strings.Trim(prefix, " ") != "" || len(prefix) < 1 {
+			t.Errorf("row %d size cell = %q has unexpected left padding %q\n%s", i, cell, prefix, rendered)
+		}
+	}
+}
+
+func TestTableColumnOrderAndRightAlignedSize(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	entries := []CheckEntry{
+		{
+			Image: runtime.LocalImage{Reference: "alpine:3.19", Tag: "3.19", Size: "8.66MB", Created: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{
+				Reference:  "alpine:3.19",
+				CurrentTag: "3.19",
+				LatestTag:  "3.19",
+				Kind:       semver.UpdateNone,
+			},
+		},
+		{
+			Image: runtime.LocalImage{Reference: "nextcloud:25.0.13", Tag: "25.0.13", Size: "1.54GB", Created: now.Add(-3 * 24 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{
+				Reference:    "nextcloud:25.0.13",
+				CurrentTag:   "25.0.13",
+				LatestTag:    "31.0.0",
+				NewReference: "nextcloud:31.0.0",
+				Kind:         semver.UpdateMajor,
+			},
+		},
+		{
+			Image: runtime.LocalImage{Reference: "nginx:1.24.0", Tag: "1.24.0", Size: "214MB", Created: now.Add(-6 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{
+				Reference:    "nginx:1.24.0",
+				CurrentTag:   "1.24.0",
+				LatestTag:    "1.24.1",
+				NewReference: "nginx:1.24.1",
+				Kind:         semver.UpdatePatch,
+			},
+		},
+		{
+			Image: runtime.LocalImage{Reference: "scratch:latest", Tag: "latest", Size: ""},
+			Result: registry.CheckResult{
+				Reference:  "scratch:latest",
+				CurrentTag: "latest",
+				Kind:       semver.UpdateSkipped,
+			},
+		},
+	}
+
+	// Non-interactive table: IMAGE | SIZE | AGE | CURRENT | LATEST | STATUS, SIZE is column 1.
+	rendered := RenderTableAt(entries, false, now)
+	assertHeaderOrder(t, rendered, []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"})
+	// Naturally sorted: alpine, nextcloud, nginx, scratch.
+	assertColumnRightAligned(t, rendered, 1, []string{"8.66MB", "1.54GB", "214MB", "-"})
+
+	// Interactive table: "" | IMAGE | SIZE | AGE | CURRENT | LATEST | STATUS, SIZE is column 2.
+	m := NewModel(context.Background(), Options{
+		Runtime: &fakeRuntime{kind: runtime.KindDocker},
+		Checker: &fakeChecker{},
+		Icons:   false,
+		Now:     func() time.Time { return now },
+	})
+	m.state = stateReady
+	m.cursor = 1 // cursor on nextcloud (1.54GB) to exercise cursor row style too
+	m.rows = []Row{
+		{Image: entries[0].Image, Result: entries[0].Result},
+		{Image: entries[1].Image, Result: entries[1].Result},
+		{Image: entries[2].Image, Result: entries[2].Result},
+		{Image: entries[3].Image, Result: entries[3].Result},
+	}
+
+	interactive := m.renderInteractiveTable(true)
+	header, _ := tableHeaderAndDataRows(interactive)
+	if len(header) != 7 || strings.TrimSpace(header[0]) != "" {
+		t.Fatalf("expected 7 columns with empty checkbox header, got %v\n%s", header, interactive)
+	}
+	assertHeaderOrder(t, interactive, []string{"IMAGE", "SIZE", "AGE", "CURRENT", "LATEST", "STATUS"})
+	assertColumnRightAligned(t, interactive, 2, []string{"8.66MB", "1.54GB", "214MB", "-"})
+
+	// Interactive table with explicit terminal width should keep SIZE right-aligned.
+	m.width = 120
+	interactiveWide := m.renderInteractiveTable(true)
+	assertColumnRightAligned(t, interactiveWide, 2, []string{"8.66MB", "1.54GB", "214MB", "-"})
 }
