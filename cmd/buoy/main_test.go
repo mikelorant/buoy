@@ -331,14 +331,17 @@ func TestCheckSubcommandSharedHashesAndTotals(t *testing.T) {
 	for _, want := range []string{
 		"TAG",
 		"@c8f4012",
-		"245MB*",
+		"245MB",
 		"╮",
 		"╯",
-		"Total: 3 images (2 unique) · 253MB on disk (* 245MB shared across 1 image IDs)",
+		"Total: 3 images (2 unique) · 253MB on disk (245MB shared across 1 image IDs)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("check output missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "*") {
+		t.Errorf("check output unexpectedly contains '*':\n%s", out)
 	}
 }
 
@@ -382,6 +385,8 @@ func TestCheckSubcommandRegistryGlyphsAndTruncation(t *testing.T) {
 		t.Fatalf("check Execute() error = %v", err)
 	}
 	out := buf.String()
+	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	plainOut := ansiRe.ReplaceAllString(out, "")
 
 	for _, want := range []string{
 		"\uf270 team/svc",
@@ -390,18 +395,20 @@ func TestCheckSubcommandRegistryGlyphsAndTruncation(t *testing.T) {
 		"\U000f02a4 very-long-organization/",
 		"…",
 	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("check output missing %q:\n%s", want, out)
+		if !strings.Contains(plainOut, want) {
+			t.Errorf("check output missing %q:\n%s", want, plainOut)
 		}
 	}
-	if strings.Contains(out, "123456789012.dkr.ecr") || strings.Contains(out, "docker.io/library/") {
-		t.Errorf("check output did not shorten registry hosts:\n%s", out)
+	if strings.Contains(plainOut, "123456789012.dkr.ecr") || strings.Contains(plainOut, "docker.io/library/") {
+		t.Errorf("check output did not shorten registry hosts:\n%s", plainOut)
+	}
+	if strings.Contains(plainOut, "Skipped") {
+		t.Errorf("check output unexpectedly rendered Skipped status:\n%s", plainOut)
 	}
 
 	// Ensure every image stays on a single data row (4 data rows + 1 header row = 5 '│'-bordered lines).
-	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 	rowLines := 0
-	for _, line := range strings.Split(ansiRe.ReplaceAllString(out, ""), "\n") {
+	for _, line := range strings.Split(plainOut, "\n") {
 		if strings.HasPrefix(line, "│") && strings.HasSuffix(line, "│") {
 			rowLines++
 		}

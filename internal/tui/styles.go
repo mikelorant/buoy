@@ -14,11 +14,16 @@ var (
 	colorMagenta = lipgloss.Color("5") // ANSI 35
 	colorWhite   = lipgloss.Color("7") // ANSI 37
 
-	styleStatusBlue  = lipgloss.NewStyle().Foreground(colorBlue)
+	styleStatusBlue   = lipgloss.NewStyle().Foreground(colorBlue)
 	styleStatusYellow = lipgloss.NewStyle().Foreground(colorYellow)
-	styleStatusRed   = lipgloss.NewStyle().Foreground(colorRed)
-	styleStatusGreen = lipgloss.NewStyle().Foreground(colorGreen)
-	styleStatusGray  = lipgloss.NewStyle().Foreground(colorGray)
+	styleStatusRed    = lipgloss.NewStyle().Foreground(colorRed)
+	styleStatusGreen  = lipgloss.NewStyle().Foreground(colorGreen)
+	styleStatusGray   = lipgloss.NewStyle().Foreground(colorGray)
+
+	styleRegDocker = lipgloss.NewStyle().Foreground(lipgloss.Color("#2496ED"))
+	styleRegAWS    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF9900"))
+	styleRegGitHub = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF"))
+	styleRegLocal  = lipgloss.NewStyle().Foreground(colorGray)
 
 	styleTitle = lipgloss.NewStyle().
 			Bold(true).

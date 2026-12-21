@@ -307,14 +307,34 @@ func TestStatusFormatting(t *testing.T) {
 		}
 
 		withIcons := FormatStatus(tc.kind, true)
+		noIcons := FormatStatus(tc.kind, false)
+		if tc.kind == semver.UpdateSkipped {
+			if withIcons != "" {
+				t.Errorf("FormatStatus(%v, true) = %q, want empty", tc.kind, withIcons)
+			}
+			if noIcons != "" {
+				t.Errorf("FormatStatus(%v, false) = %q, want empty", tc.kind, noIcons)
+			}
+			continue
+		}
 		if !strings.Contains(withIcons, tc.wantGlyph) || !strings.Contains(withIcons, tc.wantLabel) {
 			t.Errorf("FormatStatus(%v, true) = %q, want glyph %q and label %q", tc.kind, withIcons, tc.wantGlyph, tc.wantLabel)
 		}
-
-		noIcons := FormatStatus(tc.kind, false)
 		if strings.Contains(noIcons, tc.wantGlyph) || !strings.Contains(noIcons, tc.wantLabel) {
 			t.Errorf("FormatStatus(%v, false) = %q, want no glyph and label %q", tc.kind, noIcons, tc.wantLabel)
 		}
+	}
+}
+
+func TestFormatStatus(t *testing.T) {
+	if got := FormatStatus(semver.UpdateSkipped, true); got != "" {
+		t.Errorf("FormatStatus(UpdateSkipped, true) = %q, want empty", got)
+	}
+	if got := FormatStatus(semver.UpdateSkipped, false); got != "" {
+		t.Errorf("FormatStatus(UpdateSkipped, false) = %q, want empty", got)
+	}
+	if got := StatusLabel(semver.UpdateSkipped); got != "Skipped" {
+		t.Errorf("StatusLabel(UpdateSkipped) = %q, want %q", got, "Skipped")
 	}
 }
 
@@ -1110,7 +1130,7 @@ func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
 	if sum.TotalImages != 9 || sum.UniqueImages != 7 || sum.SharedIDCount != 2 {
 		t.Fatalf("unexpected DiskSummary counts: %+v", sum)
 	}
-	wantTotal := "Total: 9 images (7 unique) · 1.28GB on disk (* 432MB shared across 2 image IDs)"
+	wantTotal := "Total: 9 images (7 unique) · 1.28GB on disk (432MB shared across 2 image IDs)"
 	if got := FormatBottomTotal(images); got != wantTotal {
 		t.Errorf("FormatBottomTotal = %q, want %q", got, wantTotal)
 	}
@@ -1206,7 +1226,7 @@ func TestRenderLinksRailsCrossingAndOverflow(t *testing.T) {
 		t.Errorf("row 7 expected outer end ───╯, got %q", plain[7])
 	}
 
-	// Verify RenderTableAt marks duplicate SIZE with * and keeps SIZE right-aligned.
+	// Verify RenderTableAt omits * from duplicate SIZE and keeps SIZE right-aligned.
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	entries := []CheckEntry{
 		{
@@ -1227,7 +1247,25 @@ func TestRenderLinksRailsCrossingAndOverflow(t *testing.T) {
 		},
 	}
 	rendered := RenderTableAt(entries, false, now)
-	assertColumnRightAligned(t, rendered, 3, []string{"245MB", "187MB", "245MB*", "187MB*"})
+	assertColumnRightAligned(t, rendered, 3, []string{"245MB", "187MB", "245MB", "187MB"})
+	if strings.Contains(stripANSI(rendered), "*") {
+		t.Errorf("RenderTableAt unexpectedly contains '*' in output:\n%s", rendered)
+	}
+
+	// Verify interactive table also omits * from SIZE while preserving shared-ID bottom total.
+	m := NewModel(context.Background(), Options{Runtime: &fakeRuntime{kind: runtime.KindDocker}, Checker: &fakeChecker{}, Icons: false, Now: func() time.Time { return now }})
+	m.state = stateReady
+	m.rows = []Row{
+		{Image: entries[0].Image, Result: entries[0].Result},
+		{Image: entries[1].Image, Result: entries[1].Result},
+		{Image: entries[2].Image, Result: entries[2].Result},
+		{Image: entries[3].Image, Result: entries[3].Result},
+	}
+	interactive := m.renderInteractiveTable(true)
+	assertColumnRightAligned(t, interactive, 4, []string{"245MB", "187MB", "245MB", "187MB"})
+	if strings.Contains(stripANSI(interactive), "*") {
+		t.Errorf("renderInteractiveTable unexpectedly contains '*' in output:\n%s", interactive)
+	}
 }
 
 func TestGroupByHashToggle(t *testing.T) {
@@ -1556,36 +1594,41 @@ func TestFormatImageDisplay(t *testing.T) {
 		repoDigests []string
 		icons       bool
 		want        string
+		wantPlain   string
 	}{
-		{"icons false aws ecr", "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc:v1", digests, false, "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc"},
-		{"icons false ghcr", "ghcr.io/org/app:latest", digests, false, "ghcr.io/org/app"},
-		{"icons false docker library", "docker.io/library/nginx:latest", digests, false, "docker.io/library/nginx"},
-		{"icons false custom", "quay.io/foo/bar:1.0", digests, false, "quay.io/foo/bar"},
-		{"icons false local", "my-local-app:dev", nil, false, "my-local-app"},
+		{"icons false aws ecr", "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc:v1", digests, false, "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc", "123456789012.dkr.ecr.us-east-1.amazonaws.com/team/svc"},
+		{"icons false ghcr", "ghcr.io/org/app:latest", digests, false, "ghcr.io/org/app", "ghcr.io/org/app"},
+		{"icons false docker library", "docker.io/library/nginx:latest", digests, false, "docker.io/library/nginx", "docker.io/library/nginx"},
+		{"icons false custom", "quay.io/foo/bar:1.0", digests, false, "quay.io/foo/bar", "quay.io/foo/bar"},
+		{"icons false local", "my-local-app:dev", nil, false, "my-local-app", "my-local-app"},
 
-		{"local nil repoDigests", "my-local-app:dev", nil, true, glyphRegLocal + "my-local-app"},
-		{"local empty repoDigests with registry prefix", "ghcr.io/org/local-dev:1.0", []string{}, true, glyphRegLocal + "ghcr.io/org/local-dev"},
+		{"local nil repoDigests", "my-local-app:dev", nil, true, styleRegLocal.Render(glyphRegLocal) + "my-local-app", glyphRegLocal + "my-local-app"},
+		{"local empty repoDigests with registry prefix", "ghcr.io/org/local-dev:1.0", []string{}, true, styleRegLocal.Render(glyphRegLocal) + "ghcr.io/org/local-dev", glyphRegLocal + "ghcr.io/org/local-dev"},
 
-		{"ghcr", "ghcr.io/org/app:latest", digests, true, glyphRegGitHub + "org/app"},
-		{"aws private ecr", "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/platform/api:2.1.0", digests, true, "\uf270 platform/api"},
-		{"aws public ecr", "public.ecr.aws/docker/library/nginx:1.25", digests, true, "\uf270 docker/library/nginx"},
+		{"ghcr", "ghcr.io/org/app:latest", digests, true, styleRegGitHub.Render(glyphRegGitHub) + "org/app", glyphRegGitHub + "org/app"},
+		{"aws private ecr", "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/platform/api:2.1.0", digests, true, styleRegAWS.Render(glyphRegAWS) + "platform/api", "\uf270 platform/api"},
+		{"aws public ecr", "public.ecr.aws/docker/library/nginx:1.25", digests, true, styleRegAWS.Render(glyphRegAWS) + "docker/library/nginx", "\uf270 docker/library/nginx"},
 
-		{"docker.io library", "docker.io/library/redis:7.2.4", digests, true, glyphRegDocker + "redis"},
-		{"docker.io org", "docker.io/myorg/api:v2", digests, true, glyphRegDocker + "myorg/api"},
-		{"index.docker.io library", "index.docker.io/library/alpine:3.20", digests, true, glyphRegDocker + "alpine"},
-		{"index.docker.io org", "index.docker.io/myorg/worker:latest", digests, true, glyphRegDocker + "myorg/worker"},
-		{"unqualified single", "nginx:1.25", digests, true, glyphRegDocker + "nginx"},
-		{"unqualified org", "linuxserver/sonarr:latest", digests, true, glyphRegDocker + "linuxserver/sonarr"},
+		{"docker.io library", "docker.io/library/redis:7.2.4", digests, true, styleRegDocker.Render(glyphRegDocker) + "redis", glyphRegDocker + "redis"},
+		{"docker.io org", "docker.io/myorg/api:v2", digests, true, styleRegDocker.Render(glyphRegDocker) + "myorg/api", glyphRegDocker + "myorg/api"},
+		{"index.docker.io library", "index.docker.io/library/alpine:3.20", digests, true, styleRegDocker.Render(glyphRegDocker) + "alpine", glyphRegDocker + "alpine"},
+		{"index.docker.io org", "index.docker.io/myorg/worker:latest", digests, true, styleRegDocker.Render(glyphRegDocker) + "myorg/worker", glyphRegDocker + "myorg/worker"},
+		{"unqualified single", "nginx:1.25", digests, true, styleRegDocker.Render(glyphRegDocker) + "nginx", glyphRegDocker + "nginx"},
+		{"unqualified org", "linuxserver/sonarr:latest", digests, true, styleRegDocker.Render(glyphRegDocker) + "linuxserver/sonarr", glyphRegDocker + "linuxserver/sonarr"},
 
-		{"custom quay.io", "quay.io/coreos/etcd:v3.5.0", digests, true, "quay.io/coreos/etcd"},
-		{"custom localhost port", "localhost:5000/my-app:dev", digests, true, "localhost:5000/my-app"},
-		{"custom localhost", "localhost/my-app:dev", digests, true, "localhost/my-app"},
+		{"custom quay.io", "quay.io/coreos/etcd:v3.5.0", digests, true, "quay.io/coreos/etcd", "quay.io/coreos/etcd"},
+		{"custom localhost port", "localhost:5000/my-app:dev", digests, true, "localhost:5000/my-app", "localhost:5000/my-app"},
+		{"custom localhost", "localhost/my-app:dev", digests, true, "localhost/my-app", "localhost/my-app"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := FormatImageDisplay(tc.ref, tc.repoDigests, tc.icons); got != tc.want {
+			got := FormatImageDisplay(tc.ref, tc.repoDigests, tc.icons)
+			if got != tc.want {
 				t.Errorf("FormatImageDisplay(%q, %v, %v) = %q, want %q", tc.ref, tc.repoDigests, tc.icons, got, tc.want)
+			}
+			if plain := stripANSI(got); plain != tc.wantPlain {
+				t.Errorf("stripANSI(FormatImageDisplay(%q, %v, %v)) = %q, want %q", tc.ref, tc.repoDigests, tc.icons, plain, tc.wantPlain)
 			}
 		})
 	}
@@ -1632,6 +1675,27 @@ func TestTruncateTextAndSingleLineImageColumn(t *testing.T) {
 	truncAWS := TruncateText(longAWS, 24)
 	if !strings.HasSuffix(truncAWS, "…") || lipgloss.Width(truncAWS) > 24 {
 		t.Errorf("TruncateText(longAWS, 24) = %q (width %d), want suffix … and width <= 24", truncAWS, lipgloss.Width(truncAWS))
+	}
+
+	styledAWS := styleRegAWS.Render(glyphRegAWS) + "very-long-organization-name/very-long-microservice-application-name"
+	truncStyledAWS := TruncateText(styledAWS, 24)
+	if lipgloss.Width(truncStyledAWS) > 24 || !strings.HasSuffix(stripANSI(truncStyledAWS), "…") {
+		t.Errorf("TruncateText(styledAWS, 24) = %q (width %d), want suffix … and width <= 24", truncStyledAWS, lipgloss.Width(truncStyledAWS))
+	}
+	if !strings.HasPrefix(truncStyledAWS, styleRegAWS.Render(glyphRegAWS)) {
+		t.Errorf("TruncateText(styledAWS, 24) corrupted styled glyph prefix: %q", truncStyledAWS)
+	}
+	if stripANSI(truncStyledAWS) != truncAWS {
+		t.Errorf("stripANSI(TruncateText(styledAWS, 24)) = %q, want %q", stripANSI(truncStyledAWS), truncAWS)
+	}
+
+	styledFull := styleStatusBlue.Render("abcdefghijklmnopqrstuvwxyz")
+	truncStyledFull := TruncateText(styledFull, 10)
+	if lipgloss.Width(truncStyledFull) != 10 || stripANSI(truncStyledFull) != "abcdefghi…" {
+		t.Errorf("TruncateText(styledFull, 10) = %q (plain %q, width %d), want width 10 and %q", truncStyledFull, stripANSI(truncStyledFull), lipgloss.Width(truncStyledFull), "abcdefghi…")
+	}
+	if !strings.HasSuffix(truncStyledFull, "\x1b[m") && !strings.HasSuffix(truncStyledFull, "\x1b[0m") {
+		t.Errorf("TruncateText(styledFull, 10) missing trailing ANSI reset sequence: %q", truncStyledFull)
 	}
 
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)

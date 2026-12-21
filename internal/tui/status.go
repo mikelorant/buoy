@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/mikelorant/buoy/internal/registry"
 	"github.com/mikelorant/buoy/internal/semver"
@@ -91,7 +92,11 @@ func StatusStyle(kind semver.UpdateKind) lipgloss.Style {
 }
 
 // FormatStatus renders the glyph (when icons is true) and colored status label.
+// Returns "" for skipped rows so the STATUS column stays uncluttered.
 func FormatStatus(kind semver.UpdateKind, icons bool) string {
+	if kind == semver.UpdateSkipped {
+		return ""
+	}
 	return StatusStyle(kind).Render(StatusGlyph(kind, icons) + StatusLabel(kind))
 }
 
@@ -108,31 +113,31 @@ func ImageName(ref string) string {
 }
 
 // FormatImageDisplay formats the image repository name for table display,
-// adding a Nerd Font registry glyph and shortening well-known registry hosts
-// when icons is true.
+// adding a color-coded Nerd Font registry glyph and shortening well-known
+// registry hosts when icons is true.
 func FormatImageDisplay(ref string, repoDigests []string, icons bool) string {
 	name := ImageName(ref)
 	if !icons || name == "" {
 		return name
 	}
 	if len(repoDigests) == 0 {
-		return glyphRegLocal + name
+		return styleRegLocal.Render(glyphRegLocal) + name
 	}
 
 	host, rest, hasSlash := strings.Cut(name, "/")
 	if !hasSlash {
-		return glyphRegDocker + name
+		return styleRegDocker.Render(glyphRegDocker) + name
 	}
 
 	switch {
 	case host == "ghcr.io":
-		return glyphRegGitHub + rest
+		return styleRegGitHub.Render(glyphRegGitHub) + rest
 	case isAWSECRHost(host):
-		return glyphRegAWS + rest
+		return styleRegAWS.Render(glyphRegAWS) + rest
 	case host == "docker.io" || host == "index.docker.io":
-		return glyphRegDocker + strings.TrimPrefix(rest, "library/")
+		return styleRegDocker.Render(glyphRegDocker) + strings.TrimPrefix(rest, "library/")
 	case !hasRegistryHost(host):
-		return glyphRegDocker + name
+		return styleRegDocker.Render(glyphRegDocker) + name
 	default:
 		return name
 	}
@@ -155,7 +160,8 @@ func hasRegistryHost(firstSegment string) bool {
 }
 
 // TruncateText truncates s so its rendered display width is at most maxWidth,
-// appending "…" when truncated. Safe for maxWidth <= 1.
+// appending "…" when truncated. Preserves ANSI escape sequences cleanly and
+// is safe for maxWidth <= 1.
 func TruncateText(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return ""
@@ -166,17 +172,7 @@ func TruncateText(s string, maxWidth int) string {
 	if maxWidth == 1 {
 		return "…"
 	}
-
-	target := maxWidth - lipgloss.Width("…")
-	var b strings.Builder
-	for _, r := range s {
-		cand := b.String() + string(r)
-		if lipgloss.Width(cand) > target {
-			break
-		}
-		b.WriteRune(r)
-	}
-	return b.String() + "…"
+	return ansi.Truncate(s, maxWidth, "…")
 }
 
 // ShortDigest returns a 7-character short hex digest from a "sha256:..." string.

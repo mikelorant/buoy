@@ -1000,9 +1000,6 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 			idCounts[id]++
 			if idCounts[id] >= 2 {
 				hasSharedIDs = true
-				if sizeCol != "-" {
-					sizeCol += "*"
-				}
 			}
 		}
 
@@ -1293,7 +1290,7 @@ func FormatBottomTotal(images []runtime.LocalImage) string {
 	}
 	totalStr := runtime.FormatBytes(s.TotalBytes)
 	if s.UniqueImages < s.TotalImages {
-		return fmt.Sprintf("Total: %d images (%d unique) · %s on disk (* %s shared across %d image IDs)",
+		return fmt.Sprintf("Total: %d images (%d unique) · %s on disk (%s shared across %d image IDs)",
 			s.TotalImages, s.UniqueImages, totalStr, runtime.FormatBytes(s.SharedBytes), s.SharedIDCount)
 	}
 	return fmt.Sprintf("Total: %d images · %s on disk", s.TotalImages, totalStr)
@@ -1460,9 +1457,6 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 	for i, entry := range sorted {
 		res := entry.Result
 		sizeCol := FormatSize(entry.Image.Size)
-		if links.IsDuplicate[i] && sizeCol != "-" {
-			sizeCol += "*"
-		}
 		rows[i] = []string{
 			links.ImageCells[i],
 			FormatTag(res),
