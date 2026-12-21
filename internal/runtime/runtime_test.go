@@ -232,11 +232,47 @@ func TestListImagesPodmanArray(t *testing.T) {
 		},
 		{
 			ID: "fff", Reference: "busybox:1.36", Repository: "busybox", Tag: "1.36",
-			Created: "2023-02-01T00:00:00Z", Size: "1.2GB",
+			Created: "2023-02-01T00:00:00Z", Size: "1.23GB",
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ListImages() =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestFormatBytes(t *testing.T) {
+	tests := []struct {
+		n    int64
+		want string
+	}{
+		{n: -10, want: "0B"},
+		{n: 0, want: "0B"},
+		{n: 512, want: "512B"},
+		{n: 999, want: "999B"},
+		{n: 1000, want: "1kB"},
+		{n: 1500, want: "1.5kB"},
+		{n: 999500, want: "1MB"},
+		{n: 2_000_000, want: "2MB"},
+		{n: 8_660_000, want: "8.66MB"},
+		{n: 23_000_000, want: "23MB"},
+		{n: 39_600_000, want: "39.6MB"},
+		{n: 98_400_000, want: "98.4MB"},
+		{n: 101_000_000, want: "101MB"},
+		{n: 123_456_789, want: "123MB"},
+		{n: 214_000_000, want: "214MB"},
+		{n: 849_000_000, want: "849MB"},
+		{n: 999_500_000, want: "1GB"},
+		{n: 1_234_567_890, want: "1.23GB"},
+		{n: 1_500_000_000, want: "1.5GB"},
+		{n: 1_540_000_000, want: "1.54GB"},
+		{n: 999_500_000_000, want: "1TB"},
+		{n: 1_500_000_000_000, want: "1.5TB"},
+		{n: 999_500_000_000_000, want: "1000TB"},
+	}
+	for _, tt := range tests {
+		if got := FormatBytes(tt.n); got != tt.want {
+			t.Errorf("FormatBytes(%d) = %q, want %q", tt.n, got, tt.want)
+		}
 	}
 }
 
@@ -249,16 +285,58 @@ func TestFormatImageSize(t *testing.T) {
 		{raw: "   ", want: ""},
 		{raw: " 234MB ", want: "234MB"},
 		{raw: "512MB", want: "512MB"},
+		{raw: "-1", want: "-1"},
 		{raw: "0", want: "0B"},
 		{raw: "512", want: "512B"},
-		{raw: "1500", want: "2kB"},
+		{raw: "1500", want: "1.5kB"},
+		{raw: "8660000", want: "8.66MB"},
+		{raw: "23000000", want: "23MB"},
+		{raw: "39600000", want: "39.6MB"},
 		{raw: "123456789", want: "123MB"},
-		{raw: "1234567890", want: "1.2GB"},
+		{raw: "1234567890", want: "1.23GB"},
 		{raw: "1500000000000", want: "1.5TB"},
 	}
 	for _, tt := range tests {
 		if got := formatImageSize(tt.raw); got != tt.want {
 			t.Errorf("formatImageSize(%q) = %q, want %q", tt.raw, got, tt.want)
+		}
+	}
+}
+
+func TestParseImageSize(t *testing.T) {
+	tests := []struct {
+		in     string
+		want   int64
+		wantOK bool
+	}{
+		{in: "0B", want: 0, wantOK: true},
+		{in: "512B", want: 512, wantOK: true},
+		{in: "234kB", want: 234_000, wantOK: true},
+		{in: "1.5kB", want: 1_500, wantOK: true},
+		{in: "8.66MB", want: 8_660_000, wantOK: true},
+		{in: " 8.66 MB ", want: 8_660_000, wantOK: true},
+		{in: "1.54GB", want: 1_540_000_000, wantOK: true},
+		{in: "1.2TB", want: 1_200_000_000_000, wantOK: true},
+		{in: "0", want: 0, wantOK: true},
+		{in: "123456", want: 123_456, wantOK: true},
+		{in: "10MiB", want: 10 * 1024 * 1024, wantOK: true},
+		{in: "", wantOK: false},
+		{in: "   ", wantOK: false},
+		{in: "abc", wantOK: false},
+		{in: "MB", wantOK: false},
+		{in: "-5MB", wantOK: false},
+		{in: "-10", wantOK: false},
+		{in: "12.34", wantOK: false},
+		{in: "NaN", wantOK: false},
+		{in: "Inf", wantOK: false},
+		{in: "12XB", wantOK: false},
+		{in: "12..3MB", wantOK: false},
+		{in: "8.66MB extra", wantOK: false},
+	}
+	for _, tt := range tests {
+		got, ok := ParseImageSize(tt.in)
+		if ok != tt.wantOK || got != tt.want {
+			t.Errorf("ParseImageSize(%q) = (%d, %v), want (%d, %v)", tt.in, got, ok, tt.want, tt.wantOK)
 		}
 	}
 }

@@ -156,8 +156,76 @@ func (s *sizeString) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// FormatBytes formats a byte count using Docker's 3-significant-figure SI
+// formatting (B, kB, MB, GB, TB with base 1000).
+func FormatBytes(n int64) string {
+	if n < 0 {
+		return "0B"
+	}
+	if n < 1000 {
+		return fmt.Sprintf("%dB", n)
+	}
+
+	units := []struct {
+		suffix string
+		div    int64
+	}{
+		{"kB", 1_000},
+		{"MB", 1_000_000},
+		{"GB", 1_000_000_000},
+		{"TB", 1_000_000_000_000},
+	}
+
+	idx := 0
+	for idx+1 < len(units) && n >= units[idx+1].div {
+		idx++
+	}
+
+	v := float64(n) / float64(units[idx].div)
+	var s string
+	switch {
+	case v < 10:
+		s = strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", v), "0"), ".")
+	case v < 100:
+		s = strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.1f", v), "0"), ".")
+	default:
+		s = fmt.Sprintf("%.0f", v)
+		if s == "1000" && idx+1 < len(units) {
+			idx++
+			s = "1"
+		}
+	}
+	return s + units[idx].suffix
+}
+
+var imageSizeRegex = regexp.MustCompile(`^(\d+(?:\.\d+)?)\s*([a-zA-Z]*)$`)
+
+// ParseImageSize parses a formatted image size string (e.g. "8.66MB",
+// "1.54GB", "234kB", "512B", "1.2TB") or raw integer byte count into bytes.
+func ParseImageSize(s string) (int64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	m := imageSizeRegex.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
+	}
+	if m[2] == "" {
+		if strings.Contains(m[1], ".") {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	return scaleBytes(m[1], m[2])
+}
+
 // formatImageSize formats a raw Docker size string (passed through trimmed)
-// or Podman integer byte count (formatted in decimal SI units).
+// or Podman integer byte count (formatted with FormatBytes).
 func formatImageSize(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -167,24 +235,7 @@ func formatImageSize(raw string) string {
 	if err != nil || n < 0 {
 		return raw
 	}
-	const (
-		kb = 1000
-		mb = 1000 * kb
-		gb = 1000 * mb
-		tb = 1000 * gb
-	)
-	switch {
-	case n >= tb:
-		return fmt.Sprintf("%.1fTB", float64(n)/tb)
-	case n >= gb:
-		return fmt.Sprintf("%.1fGB", float64(n)/gb)
-	case n >= mb:
-		return fmt.Sprintf("%.0fMB", float64(n)/mb)
-	case n >= kb:
-		return fmt.Sprintf("%.0fkB", float64(n)/kb)
-	default:
-		return fmt.Sprintf("%dB", n)
-	}
+	return FormatBytes(n)
 }
 
 // ---------------------------------------------------------------------------
@@ -700,7 +751,7 @@ func parseBytePair(s string) (int64, int64, bool) {
 
 func scaleBytes(numStr, unit string) (int64, bool) {
 	v, err := strconv.ParseFloat(numStr, 64)
-	if err != nil || v < 0 {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		return 0, false
 	}
 	var mult float64
@@ -726,7 +777,11 @@ func scaleBytes(numStr, unit string) (int64, bool) {
 	default:
 		return 0, false
 	}
-	return int64(math.Round(v * mult)), true
+	scaled := math.Round(v * mult)
+	if math.IsInf(scaled, 0) || scaled > float64(math.MaxInt64) {
+		return 0, false
+	}
+	return int64(scaled), true
 }
 
 func openDockerPullStream(ctx context.Context, ref string) (io.ReadCloser, error) {
