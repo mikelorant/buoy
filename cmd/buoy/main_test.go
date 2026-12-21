@@ -163,12 +163,12 @@ func TestCheckSubcommandTableAndJSON(t *testing.T) {
 		t.Fatalf("check Execute() error = %v", err)
 	}
 	tableOut := tableBuf.String()
-	for _, want := range []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "3 days ago", "Major", "redis", "130MB", "45 minutes ago", "Up to date", "Total: 2 images · 1.23GB on disk"} {
+	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "3 days ago", "Major", "redis", "130MB", "45 minutes ago", "Up to date", "Total: 2 images · 1.23GB on disk"} {
 		if !strings.Contains(tableOut, want) {
 			t.Errorf("check table output missing %q:\n%s", want, tableOut)
 		}
 	}
-	wantCols := []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"}
+	wantCols := []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS"}
 	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 	var headerCols []string
 	for _, line := range strings.Split(ansiRe.ReplaceAllString(tableOut, ""), "\n") {

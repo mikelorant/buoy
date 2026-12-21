@@ -9,7 +9,7 @@ import (
 
 const (
 	maxLinkTracks = 2
-	linkLeaderGap = 3 // 1 space + at least 2 "─" chars before Track 0
+	linkLeaderGap = 2 // 1 space + at least 1 "─" char before Track 0
 )
 
 var linkColors = []color.Color{
@@ -105,14 +105,12 @@ func RenderLinks(rows []LinkRow) LinkRenderResult {
 	for t := range trackEnd {
 		trackEnd[t] = -1
 	}
-	var trackGroups [maxLinkTracks][]*linkGroup
 	numTracks := 0
 	for _, g := range groups {
 		for t := range maxLinkTracks {
 			if trackEnd[t] < g.firstRow {
 				g.track = t
 				trackEnd[t] = g.lastRow
-				trackGroups[t] = append(trackGroups[t], g)
 				if t+1 > numTracks {
 					numTracks = t + 1
 				}
@@ -123,7 +121,6 @@ func RenderLinks(rows []LinkRow) LinkRenderResult {
 
 	leftText := make([]string, n)
 	leftWidth := make([]int, n)
-	maxLeftWidth := 0
 	for i, r := range rows {
 		g := rowGroup[i]
 		if g != nil && g.track < 0 {
@@ -134,9 +131,6 @@ func RenderLinks(rows []LinkRow) LinkRenderResult {
 			leftText[i] = r.ImageName
 			leftWidth[i] = lipgloss.Width(r.ImageName)
 		}
-		if leftWidth[i] > maxLeftWidth {
-			maxLeftWidth = leftWidth[i]
-		}
 	}
 
 	if numTracks == 0 {
@@ -146,15 +140,70 @@ func RenderLinks(rows []LinkRow) LinkRenderResult {
 		return res
 	}
 
-	track0Col := maxLeftWidth + linkLeaderGap
+	type linkComponent struct {
+		firstRow  int
+		lastRow   int
+		groups    []*linkGroup
+		numTracks int
+		track0Col int
+	}
 
-	activeGroupAt := func(t, rowIdx int) *linkGroup {
-		for _, g := range trackGroups[t] {
-			if g.firstRow < rowIdx && rowIdx < g.lastRow {
+	var components []*linkComponent
+	var cur *linkComponent
+	for _, g := range groups {
+		if g.track < 0 {
+			continue
+		}
+		if cur == nil || g.firstRow > cur.lastRow {
+			cur = &linkComponent{
+				firstRow:  g.firstRow,
+				lastRow:   g.lastRow,
+				groups:    []*linkGroup{g},
+				numTracks: g.track + 1,
+			}
+			components = append(components, cur)
+		} else {
+			if g.lastRow > cur.lastRow {
+				cur.lastRow = g.lastRow
+			}
+			if g.track+1 > cur.numTracks {
+				cur.numTracks = g.track + 1
+			}
+			cur.groups = append(cur.groups, g)
+		}
+	}
+
+	activeGroupInCompAt := func(comp *linkComponent, t, rowIdx int) *linkGroup {
+		for _, g := range comp.groups {
+			if g.track == t && g.firstRow < rowIdx && rowIdx < g.lastRow {
 				return g
 			}
 		}
 		return nil
+	}
+
+	rowComp := make([]*linkComponent, n)
+	for _, comp := range components {
+		compMaxWidth := 0
+		for i := comp.firstRow; i <= comp.lastRow; i++ {
+			inComp := rowGroup[i] != nil && rowGroup[i].track >= 0
+			if !inComp {
+				for t := range comp.numTracks {
+					if activeGroupInCompAt(comp, t, i) != nil {
+						inComp = true
+						break
+					}
+				}
+			}
+			if !inComp {
+				continue
+			}
+			rowComp[i] = comp
+			if leftWidth[i] > compMaxWidth {
+				compMaxWidth = leftWidth[i]
+			}
+		}
+		comp.track0Col = compMaxWidth + linkLeaderGap
 	}
 
 	connectorFor := func(g *linkGroup, rowIdx int) string {
@@ -169,22 +218,28 @@ func RenderLinks(rows []LinkRow) LinkRenderResult {
 	}
 
 	for i := range rows {
+		comp := rowComp[i]
+		if comp == nil {
+			res.ImageCells[i] = leftText[i]
+			continue
+		}
+
 		var b strings.Builder
 		b.WriteString(leftText[i])
 
 		g := rowGroup[i]
 		if g != nil && g.track >= 0 {
 			b.WriteByte(' ')
-			leaderLen := track0Col - (leftWidth[i] + 1)
+			leaderLen := comp.track0Col - (leftWidth[i] + 1)
 			if leaderLen > 0 {
 				b.WriteString(g.style.Render(strings.Repeat("─", leaderLen)))
 			}
 			conn := connectorFor(g, i)
 			if g.track == 0 {
 				b.WriteString(g.style.Render(conn))
-				if numTracks == 2 {
+				if comp.numTracks == 2 {
 					b.WriteByte(' ')
-					if g1 := activeGroupAt(1, i); g1 != nil {
+					if g1 := activeGroupInCompAt(comp, 1, i); g1 != nil {
 						b.WriteString(g1.style.Render("│"))
 					} else {
 						b.WriteByte(' ')
@@ -192,7 +247,7 @@ func RenderLinks(rows []LinkRow) LinkRenderResult {
 				}
 			} else {
 				// g.track == 1: cross track 0, then draw ─ and connector on track 1.
-				if g0 := activeGroupAt(0, i); g0 != nil {
+				if g0 := activeGroupInCompAt(comp, 0, i); g0 != nil {
 					b.WriteString(g0.style.Render("┼"))
 				} else {
 					b.WriteString(g.style.Render("─"))
@@ -200,15 +255,15 @@ func RenderLinks(rows []LinkRow) LinkRenderResult {
 				b.WriteString(g.style.Render("─" + conn))
 			}
 		} else {
-			spaces := track0Col - leftWidth[i]
+			spaces := comp.track0Col - leftWidth[i]
 			if spaces > 0 {
 				b.WriteString(strings.Repeat(" ", spaces))
 			}
-			for t := range numTracks {
+			for t := range comp.numTracks {
 				if t > 0 {
 					b.WriteByte(' ')
 				}
-				if gt := activeGroupAt(t, i); gt != nil {
+				if gt := activeGroupInCompAt(comp, t, i); gt != nil {
 					b.WriteString(gt.style.Render("│"))
 				} else {
 					b.WriteByte(' ')

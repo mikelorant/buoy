@@ -944,28 +944,28 @@ func (m Model) renderPullProgress() string {
 }
 
 const (
-	defaultImageMaxWidth = 40
-	minImageMaxWidth     = 20
+	defaultImageMaxWidth = 28
+	minImageMaxWidth     = 18
 	maxImageMaxWidth     = 48
 	linkRailReserve      = 6
 )
 
-func computeImageMaxWidth(termWidth, otherColsWidth, numCols int, hasSharedIDs bool) int {
+func computeImageMaxWidth(termWidth, otherColsWidth, numCols int, hasSharedIDs bool, neededImgWidth int) int {
 	if termWidth <= 0 {
+		if neededImgWidth > 0 && neededImgWidth < defaultImageMaxWidth {
+			return neededImgWidth
+		}
 		return defaultImageMaxWidth
 	}
 	overhead := (numCols + 1) + numCols*2 + otherColsWidth
 	if hasSharedIDs {
 		overhead += linkRailReserve
 	}
-	avail := termWidth - overhead
-	if avail < minImageMaxWidth {
-		return minImageMaxWidth
+	avail := max(termWidth-overhead, minImageMaxWidth)
+	if neededImgWidth <= defaultImageMaxWidth {
+		return min(defaultImageMaxWidth, avail)
 	}
-	if avail > maxImageMaxWidth {
-		return maxImageMaxWidth
-	}
-	return avail
+	return min(neededImgWidth, min(avail, maxImageMaxWidth))
 }
 
 func (m Model) renderInteractiveTable(showCursor bool) string {
@@ -1034,17 +1034,25 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 	}
 
 	otherWidth := 3 + maxSize + maxAge + maxTag + maxLatest + maxStatus
-	maxImgWidth := computeImageMaxWidth(m.width, otherWidth, 7, hasSharedIDs)
-
-	linkRows := make([]LinkRow, len(m.rows))
+	displays := make([]string, len(m.rows))
+	neededImgWidth := 0
 	for i, row := range m.rows {
 		ref := row.Image.Reference
 		if ref == "" {
 			ref = row.Result.Reference
 		}
 		display := FormatImageDisplay(ref, row.Image.RepoDigests, m.icons)
+		displays[i] = display
+		if w := lipgloss.Width(display); w > neededImgWidth {
+			neededImgWidth = w
+		}
+	}
+	maxImgWidth := computeImageMaxWidth(m.width, otherWidth, 7, hasSharedIDs, neededImgWidth)
+
+	linkRows := make([]LinkRow, len(m.rows))
+	for i, row := range m.rows {
 		linkRows[i] = LinkRow{
-			ImageName: TruncateText(display, maxImgWidth),
+			ImageName: TruncateText(displays[i], maxImgWidth),
 			ImageID:   row.Image.ID,
 		}
 	}
@@ -1055,10 +1063,10 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 		rows[i] = []string{
 			cols[i].check,
 			links.ImageCells[i],
-			cols[i].size,
-			cols[i].age,
 			cols[i].tag,
 			cols[i].latest,
+			cols[i].size,
+			cols[i].age,
 			cols[i].status,
 		}
 	}
@@ -1067,14 +1075,14 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
 		Wrap(false).
-		Headers("", "IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS").
+		Headers("", "IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			if row == table.HeaderRow {
 				style := styleTableHeader
 				if col == 0 {
 					style = style.Width(5).MaxWidth(5)
-				} else if col == 2 {
+				} else if col == 4 {
 					style = style.Align(lipgloss.Right)
 				}
 				return style
@@ -1085,17 +1093,22 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 			}
 			if col == 0 {
 				style = style.Width(5).MaxWidth(5)
-			} else if col == 2 {
+			} else if col == 4 {
 				style = style.Align(lipgloss.Right)
 			}
 			return style
 		})
 
+	rendered := t.Render()
 	if m.width > 0 {
-		t.Width(m.width)
+		firstLine, _, _ := strings.Cut(rendered, "\n")
+		if lipgloss.Width(firstLine) > m.width {
+			t.Width(m.width)
+			rendered = t.Render()
+		}
 	}
 
-	return t.Render()
+	return rendered
 }
 
 func (m Model) formatPullStatus(ps pullState) string {
@@ -1418,18 +1431,26 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 	sorted := append([]CheckEntry(nil), entries...)
 	SortEntries(sorted)
 
-	maxImgWidth := computeImageMaxWidth(0, 0, 6, false)
-	images := make([]runtime.LocalImage, len(sorted))
-	linkRows := make([]LinkRow, len(sorted))
+	displays := make([]string, len(sorted))
+	neededImgWidth := 0
 	for i, entry := range sorted {
-		images[i] = entry.Image
 		ref := entry.Image.Reference
 		if ref == "" {
 			ref = entry.Result.Reference
 		}
 		display := FormatImageDisplay(ref, entry.Image.RepoDigests, icons)
+		displays[i] = display
+		if w := lipgloss.Width(display); w > neededImgWidth {
+			neededImgWidth = w
+		}
+	}
+	maxImgWidth := computeImageMaxWidth(0, 0, 6, false, neededImgWidth)
+	images := make([]runtime.LocalImage, len(sorted))
+	linkRows := make([]LinkRow, len(sorted))
+	for i, entry := range sorted {
+		images[i] = entry.Image
 		linkRows[i] = LinkRow{
-			ImageName: TruncateText(display, maxImgWidth),
+			ImageName: TruncateText(displays[i], maxImgWidth),
 			ImageID:   entry.Image.ID,
 		}
 	}
@@ -1444,10 +1465,10 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 		}
 		rows[i] = []string{
 			links.ImageCells[i],
-			sizeCol,
-			FormatAge(entry.Image.Created, now),
 			FormatTag(res),
 			FormatLatest(res),
+			sizeCol,
+			FormatAge(entry.Image.Created, now),
 			FormatStatus(res.Kind, icons),
 		}
 	}
@@ -1456,16 +1477,16 @@ func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
 		Wrap(false).
-		Headers("IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS").
+		Headers("IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			if row == table.HeaderRow {
-				if col == 1 {
+				if col == 3 {
 					return styleTableHeader.Align(lipgloss.Right)
 				}
 				return styleTableHeader
 			}
-			if col == 1 {
+			if col == 3 {
 				return styleTableCell.Align(lipgloss.Right)
 			}
 			return styleTableCell

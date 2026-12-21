@@ -419,12 +419,12 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	}
 
 	scanView := m.View().Content
-	for _, want := range []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking...", "Total: 2 images · 320MB on disk"} {
+	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking...", "Total: 2 images · 320MB on disk"} {
 		if !strings.Contains(scanView, want) {
 			t.Errorf("scanning view missing %q:\n%s", want, scanView)
 		}
 	}
-	assertHeaderOrder(t, scanView, []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"})
+	assertHeaderOrder(t, scanView, []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS"})
 
 	// Cannot select row while still checking.
 	next, _ = m.Update(keySpecial(tea.KeySpace))
@@ -887,12 +887,12 @@ func TestRenderTable(t *testing.T) {
 	}
 
 	out := RenderTableAt(entries, true, now)
-	for _, want := range []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "45 minutes ago", "130MB", "2 weeks ago", "latest", "@2222222", "Up to date", "╭", "╯", "Total: 3 images · 1.23GB on disk"} {
+	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "45 minutes ago", "130MB", "2 weeks ago", "latest", "@2222222", "Up to date", "╭", "╯", "Total: 3 images · 1.23GB on disk"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("RenderTableAt output missing %q:\n%s", want, out)
 		}
 	}
-	assertHeaderOrder(t, out, []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"})
+	assertHeaderOrder(t, out, []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS"})
 	if strings.Contains(out, "TIME") {
 		t.Errorf("RenderTableAt output unexpectedly contains TIME column:\n%s", out)
 	}
@@ -1048,13 +1048,13 @@ func TestTableColumnOrderAndRightAlignedSize(t *testing.T) {
 		},
 	}
 
-	// Non-interactive table: IMAGE | SIZE | AGE | TAG | LATEST | STATUS, SIZE is column 1.
+	// Non-interactive table: IMAGE | TAG | LATEST | SIZE | AGE | STATUS, SIZE is column 3.
 	rendered := RenderTableAt(entries, false, now)
-	assertHeaderOrder(t, rendered, []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"})
+	assertHeaderOrder(t, rendered, []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS"})
 	// Naturally sorted: alpine, nextcloud, nginx, scratch.
-	assertColumnRightAligned(t, rendered, 1, []string{"8.66MB", "1.54GB", "214MB", "-"})
+	assertColumnRightAligned(t, rendered, 3, []string{"8.66MB", "1.54GB", "214MB", "-"})
 
-	// Interactive table: "" | IMAGE | SIZE | AGE | TAG | LATEST | STATUS, SIZE is column 2.
+	// Interactive table: "" | IMAGE | TAG | LATEST | SIZE | AGE | STATUS, SIZE is column 4.
 	m := NewModel(context.Background(), Options{
 		Runtime: &fakeRuntime{kind: runtime.KindDocker},
 		Checker: &fakeChecker{},
@@ -1075,13 +1075,13 @@ func TestTableColumnOrderAndRightAlignedSize(t *testing.T) {
 	if len(header) != 7 || strings.TrimSpace(header[0]) != "" {
 		t.Fatalf("expected 7 columns with empty checkbox header, got %v\n%s", header, interactive)
 	}
-	assertHeaderOrder(t, interactive, []string{"IMAGE", "SIZE", "AGE", "TAG", "LATEST", "STATUS"})
-	assertColumnRightAligned(t, interactive, 2, []string{"8.66MB", "1.54GB", "214MB", "-"})
+	assertHeaderOrder(t, interactive, []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS"})
+	assertColumnRightAligned(t, interactive, 4, []string{"8.66MB", "1.54GB", "214MB", "-"})
 
 	// Interactive table with explicit terminal width should keep SIZE right-aligned.
 	m.width = 120
 	interactiveWide := m.renderInteractiveTable(true)
-	assertColumnRightAligned(t, interactiveWide, 2, []string{"8.66MB", "1.54GB", "214MB", "-"})
+	assertColumnRightAligned(t, interactiveWide, 4, []string{"8.66MB", "1.54GB", "214MB", "-"})
 }
 
 func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
@@ -1202,8 +1202,8 @@ func TestRenderLinksRailsCrossingAndOverflow(t *testing.T) {
 	if !strings.Contains(plain[6], "≡ 7f3a") || !strings.HasSuffix(plain[6], "  │") {
 		t.Errorf("row 6 expected overflow badge and track 1 │, got %q", plain[6])
 	}
-	if !strings.Contains(plain[7], "────╯") {
-		t.Errorf("row 7 expected outer end ────╯, got %q", plain[7])
+	if !strings.Contains(plain[7], "───╯") {
+		t.Errorf("row 7 expected outer end ───╯, got %q", plain[7])
 	}
 
 	// Verify RenderTableAt marks duplicate SIZE with * and keeps SIZE right-aligned.
@@ -1227,7 +1227,7 @@ func TestRenderLinksRailsCrossingAndOverflow(t *testing.T) {
 		},
 	}
 	rendered := RenderTableAt(entries, false, now)
-	assertColumnRightAligned(t, rendered, 1, []string{"245MB", "187MB", "245MB*", "187MB*"})
+	assertColumnRightAligned(t, rendered, 3, []string{"245MB", "187MB", "245MB*", "187MB*"})
 }
 
 func TestGroupByHashToggle(t *testing.T) {
@@ -1682,9 +1682,9 @@ func TestTruncateTextAndSingleLineImageColumn(t *testing.T) {
 	for i, row := range data {
 		imgCell := row[0]
 		idxEllipsis := strings.Index(imgCell, "…")
-		idxRail := strings.Index(imgCell, "──")
+		idxRail := strings.Index(imgCell, " ─")
 		if idxEllipsis < 0 || idxRail < 0 || idxEllipsis > idxRail {
-			t.Errorf("row %d IMAGE cell %q expected truncation '…' before rail '──'", i, imgCell)
+			t.Errorf("row %d IMAGE cell %q expected truncation '…' before rail ' ─'", i, imgCell)
 		}
 	}
 
@@ -1709,9 +1709,116 @@ func TestTruncateTextAndSingleLineImageColumn(t *testing.T) {
 	for i, row := range iData {
 		imgCell := row[1]
 		idxEllipsis := strings.Index(imgCell, "…")
-		idxRail := strings.Index(imgCell, "──")
+		idxRail := strings.Index(imgCell, " ─")
 		if idxEllipsis < 0 || idxRail < 0 || idxEllipsis > idxRail {
-			t.Errorf("interactive row %d IMAGE cell %q expected truncation '…' before rail '──'", i, imgCell)
+			t.Errorf("interactive row %d IMAGE cell %q expected truncation '…' before rail ' ─'", i, imgCell)
 		}
+	}
+}
+
+func TestRenderLinksPerComponentShortJoins(t *testing.T) {
+	input := []LinkRow{
+		{ImageName: "api", ImageID: "sha256:1111"},                        // 0: span A start
+		{ImageName: "org/api", ImageID: "sha256:1111"},                    // 1: span A end
+		{ImageName: "very-long-unrelated-microservice-name", ImageID: ""}, // 2: outside any span
+		{ImageName: "db", ImageID: "sha256:2222"},                         // 3: span B start
+		{ImageName: "mid", ImageID: ""},                                   // 4: inside span B
+		{ImageName: "db-replica", ImageID: "sha256:2222"},                 // 5: span B end
+	}
+
+	res := RenderLinks(input)
+	plain := make([]string, len(res.ImageCells))
+	for i, c := range res.ImageCells {
+		plain[i] = stripANSI(c)
+	}
+
+	// Span A (max width 7 -> track0Col 9): "api ─────╮" and "org/api ─╯".
+	if plain[0] != "api ─────╮" {
+		t.Errorf("row 0 = %q, want %q", plain[0], "api ─────╮")
+	}
+	if plain[1] != "org/api ─╯" {
+		t.Errorf("row 1 = %q, want %q", plain[1], "org/api ─╯")
+	}
+	// Outside any span: unpadded.
+	if plain[2] != "very-long-unrelated-microservice-name" {
+		t.Errorf("row 2 = %q, want unpadded %q", plain[2], "very-long-unrelated-microservice-name")
+	}
+	// Span B (max width 10 -> track0Col 12): independent short joins.
+	if plain[3] != "db ─────────╮" {
+		t.Errorf("row 3 = %q, want %q", plain[3], "db ─────────╮")
+	}
+	if plain[4] != "mid         │" {
+		t.Errorf("row 4 = %q, want %q", plain[4], "mid         │")
+	}
+	if plain[5] != "db-replica ─╯" {
+		t.Errorf("row 5 = %q, want %q", plain[5], "db-replica ─╯")
+	}
+}
+
+func TestInteractiveTableCompactWidthNoStretch(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	m := NewModel(context.Background(), Options{
+		Runtime: &fakeRuntime{kind: runtime.KindDocker},
+		Checker: &fakeChecker{},
+		Icons:   false,
+		Now:     func() time.Time { return now },
+	})
+	m.state = stateReady
+	m.width = 160
+	m.rows = []Row{
+		{
+			Image: runtime.LocalImage{Reference: "redis:7.2.4", Tag: "7.2.4", Size: "130MB", Created: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{
+				Reference:  "redis:7.2.4",
+				CurrentTag: "7.2.4",
+				LatestTag:  "7.2.4",
+				Kind:       semver.UpdateNone,
+			},
+		},
+		{
+			Image: runtime.LocalImage{Reference: "nginx:1.24.0", Tag: "1.24.0", Size: "187MB", Created: now.Add(-6 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{
+				Reference:    "nginx:1.24.0",
+				CurrentTag:   "1.24.0",
+				LatestTag:    "1.24.1",
+				NewReference: "nginx:1.24.1",
+				Kind:         semver.UpdatePatch,
+			},
+		},
+	}
+
+	rendered := m.renderInteractiveTable(true)
+	firstLine, _, _ := strings.Cut(rendered, "\n")
+	width := lipgloss.Width(firstLine)
+	if width >= 100 {
+		t.Fatalf("expected compact table width << 160, got %d:\n%s", width, rendered)
+	}
+
+	// Adding an image slightly wider than defaultImageMaxWidth (28) expands IMAGE only to fit it (34), still << 160.
+	m.rows = append(m.rows, Row{
+		Image: runtime.LocalImage{Reference: "ghcr.io/org/service-name-34-chars:1.0.0", Tag: "1.0.0", Size: "50MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
+		Result: registry.CheckResult{
+			Reference:  "ghcr.io/org/service-name-34-chars:1.0.0",
+			CurrentTag: "1.0.0",
+			LatestTag:  "1.0.0",
+			Kind:       semver.UpdateNone,
+		},
+	})
+	renderedExpanded := m.renderInteractiveTable(true)
+	plainExpanded := stripANSI(renderedExpanded)
+	if !strings.Contains(plainExpanded, "ghcr.io/org/service-name-34-chars") {
+		t.Errorf("expected 33-char image name not to be truncated when terminal is wide:\n%s", plainExpanded)
+	}
+	firstLineExp, _, _ := strings.Cut(renderedExpanded, "\n")
+	if w := lipgloss.Width(firstLineExp); w >= 120 {
+		t.Errorf("expected table with 33-char image not to stretch to 160, got %d", w)
+	}
+
+	// Very narrow terminal triggers fallback t.Width(m.width) so table never overflows.
+	m.width = 50
+	renderedNarrow := m.renderInteractiveTable(true)
+	firstLineNarrow, _, _ := strings.Cut(renderedNarrow, "\n")
+	if w := lipgloss.Width(firstLineNarrow); w > m.width {
+		t.Errorf("narrow terminal table width = %d exceeds m.width = %d", w, m.width)
 	}
 }
