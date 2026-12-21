@@ -1567,8 +1567,8 @@ func TestFormatImageDisplay(t *testing.T) {
 		{"local empty repoDigests with registry prefix", "ghcr.io/org/local-dev:1.0", []string{}, true, glyphRegLocal + "ghcr.io/org/local-dev"},
 
 		{"ghcr", "ghcr.io/org/app:latest", digests, true, glyphRegGitHub + "org/app"},
-		{"aws private ecr", "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/platform/api:2.1.0", digests, true, glyphRegAWS + "platform/api"},
-		{"aws public ecr", "public.ecr.aws/docker/library/nginx:1.25", digests, true, glyphRegAWS + "docker/library/nginx"},
+		{"aws private ecr", "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/platform/api:2.1.0", digests, true, "\uf270 platform/api"},
+		{"aws public ecr", "public.ecr.aws/docker/library/nginx:1.25", digests, true, "\uf270 docker/library/nginx"},
 
 		{"docker.io library", "docker.io/library/redis:7.2.4", digests, true, glyphRegDocker + "redis"},
 		{"docker.io org", "docker.io/myorg/api:v2", digests, true, glyphRegDocker + "myorg/api"},
@@ -1628,7 +1628,7 @@ func TestTruncateTextAndSingleLineImageColumn(t *testing.T) {
 	if got := TruncateText("abcdef", 0); got != "" {
 		t.Errorf("TruncateText(abcdef, 0) = %q, want empty", got)
 	}
-	longAWS := glyphRegAWS + "very-long-organization-name/very-long-microservice-application-name"
+	longAWS := "\uf270 very-long-organization-name/very-long-microservice-application-name"
 	truncAWS := TruncateText(longAWS, 24)
 	if !strings.HasSuffix(truncAWS, "…") || lipgloss.Width(truncAWS) > 24 {
 		t.Errorf("TruncateText(longAWS, 24) = %q (width %d), want suffix … and width <= 24", truncAWS, lipgloss.Width(truncAWS))

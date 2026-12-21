@@ -19,7 +19,7 @@ const (
 
 	glyphRegLocal  = "\U000f0322 " // Nerd Font nf-md-laptop
 	glyphRegGitHub = "\U000f02a4 " // Nerd Font nf-md-github
-	glyphRegAWS    = "\U000f0e0f " // Nerd Font nf-md-aws
+	glyphRegAWS    = "\uf270 "     // Nerd Font nf-fa-amazon
 	glyphRegDocker = "\U000f0868 " // Nerd Font nf-md-docker
 )
 
