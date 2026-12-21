@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/fang/v2"
@@ -28,6 +29,7 @@ type cliDeps struct {
 	detectRuntime func(ctx context.Context, preferred runtime.RuntimeKind) (runtime.Runtime, error)
 	newChecker    func() tui.ImageChecker
 	runTUI        func(ctx context.Context, opts tui.Options) error
+	now           func() time.Time
 }
 
 func defaultDeps() cliDeps {
@@ -43,6 +45,7 @@ func defaultDeps() cliDeps {
 			_, err := p.Run()
 			return err
 		},
+		now: time.Now,
 	}
 }
 
@@ -76,6 +79,7 @@ func newRootCmdWithDeps(deps cliDeps) *cobra.Command {
 				Checker:     deps.newChecker(),
 				Icons:       opts.icons,
 				Concurrency: opts.concurrency,
+				Now:         deps.now,
 			})
 		},
 	}
@@ -102,9 +106,35 @@ type jsonCheckResult struct {
 	NewReference  string `json:"new_reference,omitempty"`
 	CurrentDigest string `json:"current_digest,omitempty"`
 	RemoteDigest  string `json:"remote_digest,omitempty"`
+	Size          string `json:"size,omitempty"`
+	Created       string `json:"created,omitempty"`
+	Age           string `json:"age,omitempty"`
 	Kind          string `json:"kind"`
 	Updatable     bool   `json:"updatable"`
 	Error         string `json:"error,omitempty"`
+}
+
+func buildCheckEntries(images []runtime.LocalImage, results []registry.CheckResult) []tui.CheckEntry {
+	byRef := make(map[string][]runtime.LocalImage, len(images))
+	for _, img := range images {
+		byRef[img.Reference] = append(byRef[img.Reference], img)
+	}
+
+	entries := make([]tui.CheckEntry, len(results))
+	for i, r := range results {
+		var img runtime.LocalImage
+		if q := byRef[r.Reference]; len(q) > 0 {
+			img = q[0]
+			byRef[r.Reference] = q[1:]
+		} else if i < len(images) {
+			img = images[i]
+		}
+		entries[i] = tui.CheckEntry{
+			Image:  img,
+			Result: r,
+		}
+	}
+	return entries
 }
 
 func newCheckCmd(opts *rootOptions, deps cliDeps) *cobra.Command {
@@ -128,17 +158,27 @@ func newCheckCmd(opts *rootOptions, deps cliDeps) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			tui.SortImages(images)
 
 			inputs := tui.ImagesToInputs(images)
 			results := deps.newChecker().CheckAll(cmd.Context(), inputs, opts.concurrency, nil)
+			entries := buildCheckEntries(images, results)
+			tui.SortEntries(entries)
+
+			nowFn := deps.now
+			if nowFn == nil {
+				nowFn = time.Now
+			}
+			now := nowFn()
 
 			out := cmd.OutOrStdout()
 			if asJSON {
 				payload := jsonCheckOutput{
 					Runtime: string(rt.Kind()),
-					Results: make([]jsonCheckResult, len(results)),
+					Results: make([]jsonCheckResult, len(entries)),
 				}
-				for i, r := range results {
+				for i, entry := range entries {
+					r := entry.Result
 					item := jsonCheckResult{
 						Reference:     r.Reference,
 						CurrentTag:    r.CurrentTag,
@@ -146,8 +186,13 @@ func newCheckCmd(opts *rootOptions, deps cliDeps) *cobra.Command {
 						NewReference:  r.NewReference,
 						CurrentDigest: r.CurrentDigest,
 						RemoteDigest:  r.RemoteDigest,
+						Size:          entry.Image.Size,
+						Created:       entry.Image.Created,
 						Kind:          r.Kind.String(),
 						Updatable:     tui.IsUpdatable(r.Kind),
+					}
+					if age := tui.FormatAge(entry.Image.Created, now); age != "-" {
+						item.Age = age
 					}
 					if r.Err != nil {
 						item.Error = r.Err.Error()
@@ -159,11 +204,15 @@ func newCheckCmd(opts *rootOptions, deps cliDeps) *cobra.Command {
 				return enc.Encode(payload)
 			}
 
-			if len(results) == 0 {
+			if len(entries) == 0 {
 				_, err := fmt.Fprintln(out, "No tagged local images found.")
 				return err
 			}
-			_, err = fmt.Fprintln(out, tui.RenderTable(results, opts.icons))
+			if deps.now != nil {
+				_, err = fmt.Fprintln(out, tui.RenderTableAt(entries, opts.icons, now))
+				return err
+			}
+			_, err = fmt.Fprintln(out, tui.RenderTable(entries, opts.icons))
 			return err
 		},
 	}

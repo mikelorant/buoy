@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mikelorant/buoy/internal/registry"
 	"github.com/mikelorant/buoy/internal/runtime"
@@ -112,19 +113,23 @@ func TestRootCmdRunsTUI(t *testing.T) {
 }
 
 func TestCheckSubcommandTableAndJSON(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	ncCreated := now.Add(-3 * 24 * time.Hour).Format(time.RFC3339)
+	redisCreated := now.Add(-45 * time.Minute).Format(time.RFC3339)
+
 	results := []registry.CheckResult{
+		{
+			Reference:  "redis:7.2.4",
+			CurrentTag: "7.2.4",
+			LatestTag:  "7.2.4",
+			Kind:       semver.UpdateNone,
+		},
 		{
 			Reference:    "nextcloud:25.0.13-apache",
 			CurrentTag:   "25.0.13-apache",
 			LatestTag:    "31.0.0-apache",
 			NewReference: "nextcloud:31.0.0-apache",
 			Kind:         semver.UpdateMajor,
-		},
-		{
-			Reference:  "redis:7.2.4",
-			CurrentTag: "7.2.4",
-			LatestTag:  "7.2.4",
-			Kind:       semver.UpdateNone,
 		},
 	}
 
@@ -133,14 +138,15 @@ func TestCheckSubcommandTableAndJSON(t *testing.T) {
 			return &stubRuntime{
 				kind: runtime.KindDocker,
 				images: []runtime.LocalImage{
-					{Reference: "nextcloud:25.0.13-apache"},
-					{Reference: "redis:7.2.4"},
+					{Reference: "redis:7.2.4", Tag: "7.2.4", Size: "130MB", Created: redisCreated},
+					{Reference: "nextcloud:25.0.13-apache", Tag: "25.0.13-apache", Size: "1.1GB", Created: ncCreated},
 				},
 			}, nil
 		},
 		newChecker: func() tui.ImageChecker {
 			return &stubChecker{results: results}
 		},
+		now: func() time.Time { return now },
 	}
 
 	// Table output
@@ -152,10 +158,13 @@ func TestCheckSubcommandTableAndJSON(t *testing.T) {
 		t.Fatalf("check Execute() error = %v", err)
 	}
 	tableOut := tableBuf.String()
-	for _, want := range []string{"IMAGE", "CURRENT", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "Major", "redis", "Up to date"} {
+	for _, want := range []string{"IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "3 days ago", "Major", "redis", "130MB", "45 minutes ago", "Up to date"} {
 		if !strings.Contains(tableOut, want) {
 			t.Errorf("check table output missing %q:\n%s", want, tableOut)
 		}
+	}
+	if strings.Index(tableOut, "nextcloud") > strings.Index(tableOut, "redis") {
+		t.Errorf("expected nextcloud before redis in naturally sorted table:\n%s", tableOut)
 	}
 
 	// JSON output
@@ -177,11 +186,71 @@ func TestCheckSubcommandTableAndJSON(t *testing.T) {
 	if len(decoded.Results) != 2 {
 		t.Fatalf("len(decoded.Results) = %d, want 2", len(decoded.Results))
 	}
-	if decoded.Results[0].Kind != "major" || !decoded.Results[0].Updatable || decoded.Results[0].NewReference != "nextcloud:31.0.0-apache" {
+	// Naturally sorted: nextcloud first, redis second.
+	if decoded.Results[0].Reference != "nextcloud:25.0.13-apache" ||
+		decoded.Results[0].Kind != "major" ||
+		!decoded.Results[0].Updatable ||
+		decoded.Results[0].NewReference != "nextcloud:31.0.0-apache" ||
+		decoded.Results[0].Size != "1.1GB" ||
+		decoded.Results[0].Created != ncCreated ||
+		decoded.Results[0].Age != "3 days ago" {
 		t.Errorf("unexpected first JSON result: %+v", decoded.Results[0])
 	}
-	if decoded.Results[1].Kind != "none" || decoded.Results[1].Updatable {
+	if decoded.Results[1].Reference != "redis:7.2.4" ||
+		decoded.Results[1].Kind != "none" ||
+		decoded.Results[1].Updatable ||
+		decoded.Results[1].Size != "130MB" ||
+		decoded.Results[1].Created != redisCreated ||
+		decoded.Results[1].Age != "45 minutes ago" {
 		t.Errorf("unexpected second JSON result: %+v", decoded.Results[1])
+	}
+}
+
+func TestCheckSubcommandNaturalSorting(t *testing.T) {
+	deps := cliDeps{
+		detectRuntime: func(_ context.Context, _ runtime.RuntimeKind) (runtime.Runtime, error) {
+			return &stubRuntime{
+				kind: runtime.KindDocker,
+				images: []runtime.LocalImage{
+					{Reference: "img10:latest", Tag: "latest"},
+					{Reference: "app:10", Tag: "10"},
+					{Reference: "img2:latest", Tag: "latest"},
+					{Reference: "app:2", Tag: "2"},
+				},
+			}, nil
+		},
+		newChecker: func() tui.ImageChecker {
+			return &stubChecker{
+				results: []registry.CheckResult{
+					{Reference: "img10:latest", CurrentTag: "latest", Kind: semver.UpdateNone},
+					{Reference: "app:10", CurrentTag: "10", Kind: semver.UpdateNone},
+					{Reference: "img2:latest", CurrentTag: "latest", Kind: semver.UpdateNone},
+					{Reference: "app:2", CurrentTag: "2", Kind: semver.UpdateNone},
+				},
+			}
+		},
+	}
+
+	var jsonBuf bytes.Buffer
+	cmd := newRootCmdWithDeps(deps)
+	cmd.SetOut(&jsonBuf)
+	cmd.SetArgs([]string{"check", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("check --json Execute() error = %v", err)
+	}
+
+	var decoded jsonCheckOutput
+	if err := json.Unmarshal(jsonBuf.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid JSON output: %v", err)
+	}
+	want := []string{"app:2", "app:10", "img2:latest", "img10:latest"}
+	if len(decoded.Results) != len(want) {
+		t.Fatalf("len(Results) = %d, want %d", len(decoded.Results), len(want))
+	}
+	for i, w := range want {
+		if decoded.Results[i].Reference != w {
+			t.Errorf("Results[%d].Reference = %q, want %q", i, decoded.Results[i].Reference, w)
+		}
 	}
 }
 

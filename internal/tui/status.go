@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 
@@ -170,4 +172,80 @@ func FormatCheckbox(updatable, selected bool) string {
 		return styleCheckboxSelected.Render("[x]")
 	}
 	return "[ ]"
+}
+
+// FormatSize formats the SIZE column value, returning "-" when empty.
+func FormatSize(size string) string {
+	trimmed := strings.TrimSpace(size)
+	if trimmed == "" {
+		return "-"
+	}
+	return trimmed
+}
+
+// FormatAge parses created and formats it as a human-readable relative age
+// compared to now, or "-" when created is empty or unparseable.
+func FormatAge(created string, now time.Time) string {
+	t, ok := parseCreatedTime(created)
+	if !ok {
+		return "-"
+	}
+
+	d := now.Sub(t)
+	if d < time.Minute {
+		return "just now"
+	}
+	if d < time.Hour {
+		return pluralUnit(int(d/time.Minute), "minute")
+	}
+	if d < 24*time.Hour {
+		return pluralUnit(int(d/time.Hour), "hour")
+	}
+
+	days := int(d / (24 * time.Hour))
+	if days < 14 {
+		return pluralUnit(days, "day")
+	}
+	if days < 60 {
+		return pluralUnit(days/7, "week")
+	}
+	if days < 365 {
+		months := days / 30
+		if months > 11 {
+			months = 11
+		}
+		return pluralUnit(months, "month")
+	}
+	return pluralUnit(days/365, "year")
+}
+
+func pluralUnit(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit + " ago"
+	}
+	return fmt.Sprintf("%d %ss ago", n, unit)
+}
+
+func parseCreatedTime(created string) (time.Time, bool) {
+	s := strings.TrimSpace(created)
+	if s == "" {
+		return time.Time{}, false
+	}
+
+	layouts := []string{
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05 -0700 MST",
+		"2006-01-02 15:04:05 +0000 UTC",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+
+	if secs, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return time.Unix(secs, 0).UTC(), true
+	}
+
+	return time.Time{}, false
 }

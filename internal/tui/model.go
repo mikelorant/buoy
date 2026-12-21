@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
@@ -58,8 +60,16 @@ type pullState struct {
 	err    error
 }
 
-// Row represents a single checked image row in the interactive table.
+// Row represents a single image row in the interactive table.
 type Row struct {
+	Image    runtime.LocalImage
+	Result   registry.CheckResult
+	Checking bool
+}
+
+// CheckEntry pairs a local image with its check result for table rendering.
+type CheckEntry struct {
+	Image  runtime.LocalImage
 	Result registry.CheckResult
 }
 
@@ -69,15 +79,29 @@ type Options struct {
 	Checker     ImageChecker
 	Icons       bool
 	Concurrency int
+	Now         func() time.Time
 }
 
 // Messages used by the Bubble Tea update loop.
 type (
-	scanStreamMsg   struct{ events <-chan tea.Msg }
-	scanTotalMsg    struct{ total int }
-	scanProgressMsg struct{ result registry.CheckResult }
-	scanDoneMsg     struct{ results []registry.CheckResult }
-	scanErrorMsg    struct{ err error }
+	scanImagesMsg struct {
+		gen    int
+		images []runtime.LocalImage
+		err    error
+	}
+	scanStreamMsg struct {
+		gen    int
+		events <-chan tea.Msg
+	}
+	scanProgressMsg struct {
+		gen    int
+		index  int
+		result registry.CheckResult
+	}
+	scanDoneMsg struct {
+		gen     int
+		results []registry.CheckResult
+	}
 
 	pullResultMsg struct {
 		pos    int
@@ -93,10 +117,12 @@ type Model struct {
 	checker     ImageChecker
 	icons       bool
 	concurrency int
+	nowFn       func() time.Time
 
 	state   viewState
 	spinner spinner.Model
 
+	scanGen    int
 	scanEvents <-chan tea.Msg
 	scanDone   int
 	scanTotal  int
@@ -126,6 +152,10 @@ func NewModel(ctx context.Context, opts Options) Model {
 	if concurrency <= 0 {
 		concurrency = defaultConcurrency
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	sp := spinner.New(
 		spinner.WithSpinner(spinner.Dot),
 		spinner.WithStyle(lipgloss.NewStyle().Foreground(colorCyan)),
@@ -136,6 +166,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 		checker:     opts.Checker,
 		icons:       opts.Icons,
 		concurrency: concurrency,
+		nowFn:       nowFn,
 		state:       stateScanning,
 		spinner:     sp,
 		selected:    make(map[int]bool),
@@ -143,9 +174,16 @@ func NewModel(ctx context.Context, opts Options) Model {
 	}
 }
 
-// Init starts the spinner and launches the initial image scan.
+func (m Model) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+// Init starts the spinner and launches the initial image listing.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, m.startScanCmd())
+	return tea.Batch(m.spinner.Tick, m.listImagesCmd())
 }
 
 // Update handles Bubble Tea messages and transitions state.
@@ -164,37 +202,100 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case scanStreamMsg:
-		m.scanEvents = msg.events
-		return m, waitForScanEventCmd(m.scanEvents)
-
-	case scanTotalMsg:
-		m.scanTotal = msg.total
-		return m, waitForScanEventCmd(m.scanEvents)
-
-	case scanProgressMsg:
-		m.scanDone++
-		m.rows = append(m.rows, Row{Result: msg.result})
-		return m, waitForScanEventCmd(m.scanEvents)
-
-	case scanDoneMsg:
-		m.scanEvents = nil
-		m.rows = make([]Row, len(msg.results))
-		for i, res := range msg.results {
-			m.rows[i] = Row{Result: res}
+	case scanImagesMsg:
+		if msg.gen != m.scanGen {
+			return m, nil
 		}
+		if msg.err != nil {
+			m.scanEvents = nil
+			m.scanErr = msg.err
+			m.rows = nil
+			m.state = stateReady
+			return m, nil
+		}
+
+		images := append([]runtime.LocalImage(nil), msg.images...)
+		SortImages(images)
+
+		m.scanErr = nil
+		m.scanDone = 0
+		m.scanTotal = len(images)
 		m.cursor = 0
 		m.selected = make(map[int]bool)
 		m.pullStates = make(map[int]pullState)
 		m.confirmTargets = nil
-		m.state = stateReady
-		return m, nil
+		m.rows = make([]Row, len(images))
+		for i, img := range images {
+			m.rows[i] = Row{
+				Image: img,
+				Result: registry.CheckResult{
+					Reference:  img.Reference,
+					CurrentTag: img.Tag,
+				},
+				Checking: true,
+			}
+		}
 
-	case scanErrorMsg:
+		if len(images) == 0 {
+			m.state = stateReady
+			return m, nil
+		}
+		if m.checker == nil {
+			m.scanEvents = nil
+			m.scanErr = fmt.Errorf("no registry checker configured")
+			m.rows = nil
+			m.state = stateReady
+			return m, nil
+		}
+		return m, m.startCheckCmd(images)
+
+	case scanStreamMsg:
+		if msg.gen != m.scanGen {
+			return m, nil
+		}
+		m.scanEvents = msg.events
+		return m, waitForScanEventCmd(m.scanEvents)
+
+	case scanProgressMsg:
+		if msg.gen != m.scanGen {
+			return m, nil
+		}
+		m.scanDone++
+		if msg.index >= 0 && msg.index < len(m.rows) {
+			m.rows[msg.index].Checking = false
+			m.rows[msg.index].Result = msg.result
+		}
+		return m, waitForScanEventCmd(m.scanEvents)
+
+	case scanDoneMsg:
+		if msg.gen != m.scanGen {
+			return m, nil
+		}
 		m.scanEvents = nil
-		m.scanErr = msg.err
-		m.rows = nil
-		m.state = stateReady
+		if len(msg.results) > 0 {
+			byRef := make(map[string][]registry.CheckResult, len(msg.results))
+			for _, res := range msg.results {
+				byRef[res.Reference] = append(byRef[res.Reference], res)
+			}
+			for i := range m.rows {
+				if !m.rows[i].Checking {
+					continue
+				}
+				if i < len(msg.results) && msg.results[i].Reference == m.rows[i].Image.Reference {
+					m.rows[i].Result = msg.results[i]
+					m.rows[i].Checking = false
+					continue
+				}
+				if q := byRef[m.rows[i].Image.Reference]; len(q) > 0 {
+					m.rows[i].Result = q[0]
+					byRef[m.rows[i].Image.Reference] = q[1:]
+				}
+				m.rows[i].Checking = false
+			}
+		}
+		if !m.hasCheckingRows() {
+			m.state = stateReady
+		}
 		return m, nil
 
 	case pullResultMsg:
@@ -242,53 +343,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if key == "q" {
 			return m, tea.Quit
 		}
+		m.handleSelectionKey(key)
 		return m, nil
 
 	case stateReady:
-		switch key {
-		case "q":
+		if key == "q" {
 			return m, tea.Quit
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-			m.banner = ""
-		case "down", "j":
-			if m.cursor < len(m.rows)-1 {
-				m.cursor++
-			}
-			m.banner = ""
-		case "space", " ":
-			if m.cursor >= 0 && m.cursor < len(m.rows) {
-				if IsUpdatable(m.rows[m.cursor].Result.Kind) {
-					if m.selected[m.cursor] {
-						delete(m.selected, m.cursor)
-					} else {
-						m.selected[m.cursor] = true
-					}
-					m.banner = ""
-				} else {
-					m.banner = "Selected image has no available update."
-					m.bannerIsErr = false
-				}
-			}
-		case "a":
-			count := 0
-			for i, row := range m.rows {
-				if IsUpdatable(row.Result.Kind) {
-					m.selected[i] = true
-					count++
-				}
-			}
-			if count == 0 {
-				m.banner = "No updates available to select."
-				m.bannerIsErr = false
-			} else {
-				m.banner = ""
-			}
-		case "n":
-			m.selected = make(map[int]bool)
-			m.banner = ""
+		}
+		if m.handleSelectionKey(key) {
+			return m, nil
+		}
+		switch key {
 		case "enter", "u":
 			targets := m.resolveTargets()
 			if len(targets) == 0 {
@@ -359,7 +424,66 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) handleSelectionKey(key string) bool {
+	switch key {
+	case "up", "k":
+		if m.cursor > 0 {
+			m.cursor--
+		}
+		m.banner = ""
+		return true
+	case "down", "j":
+		if m.cursor < len(m.rows)-1 {
+			m.cursor++
+		}
+		m.banner = ""
+		return true
+	case "space", " ":
+		if m.cursor >= 0 && m.cursor < len(m.rows) {
+			row := m.rows[m.cursor]
+			if row.Checking {
+				m.banner = "Selected image is still being checked."
+				m.bannerIsErr = false
+			} else if IsUpdatable(row.Result.Kind) {
+				if m.selected[m.cursor] {
+					delete(m.selected, m.cursor)
+				} else {
+					m.selected[m.cursor] = true
+				}
+				m.banner = ""
+			} else {
+				m.banner = "Selected image has no available update."
+				m.bannerIsErr = false
+			}
+		}
+		return true
+	case "a":
+		count := 0
+		for i, row := range m.rows {
+			if !row.Checking && IsUpdatable(row.Result.Kind) {
+				m.selected[i] = true
+				count++
+			}
+		}
+		if count == 0 {
+			m.banner = "No updates available to select."
+			m.bannerIsErr = false
+		} else {
+			m.banner = ""
+		}
+		return true
+	case "n":
+		m.selected = make(map[int]bool)
+		m.banner = ""
+		return true
+	default:
+		return false
+	}
+}
+
 func (m Model) restartScan() (Model, tea.Cmd) {
+	m.scanGen++
+	m.scanEvents = nil
 	m.state = stateScanning
 	m.scanDone = 0
 	m.scanTotal = 0
@@ -371,20 +495,29 @@ func (m Model) restartScan() (Model, tea.Cmd) {
 	m.pullStates = make(map[int]pullState)
 	m.banner = ""
 	m.bannerIsErr = false
-	return m, tea.Batch(m.spinner.Tick, m.startScanCmd())
+	return m, tea.Batch(m.spinner.Tick, m.listImagesCmd())
+}
+
+func (m Model) hasCheckingRows() bool {
+	for _, row := range m.rows {
+		if row.Checking {
+			return true
+		}
+	}
+	return false
 }
 
 func (m Model) resolveTargets() []int {
 	if len(m.selected) > 0 {
 		var targets []int
 		for i := range m.rows {
-			if m.selected[i] && IsUpdatable(m.rows[i].Result.Kind) {
+			if !m.rows[i].Checking && m.selected[i] && IsUpdatable(m.rows[i].Result.Kind) {
 				targets = append(targets, i)
 			}
 		}
 		return targets
 	}
-	if m.cursor >= 0 && m.cursor < len(m.rows) && IsUpdatable(m.rows[m.cursor].Result.Kind) {
+	if m.cursor >= 0 && m.cursor < len(m.rows) && !m.rows[m.cursor].Checking && IsUpdatable(m.rows[m.cursor].Result.Kind) {
 		return []int{m.cursor}
 	}
 	return nil
@@ -393,7 +526,7 @@ func (m Model) resolveTargets() []int {
 func (m Model) updatableCount() int {
 	count := 0
 	for _, row := range m.rows {
-		if IsUpdatable(row.Result.Kind) {
+		if !row.Checking && IsUpdatable(row.Result.Kind) {
 			count++
 		}
 	}
@@ -412,44 +545,53 @@ func (m Model) pullSummary() (updated, failed int) {
 	return updated, failed
 }
 
-func (m Model) startScanCmd() tea.Cmd {
+func (m Model) listImagesCmd() tea.Cmd {
 	rt := m.runtime
+	ctx := m.ctx
+	gen := m.scanGen
+
+	return func() tea.Msg {
+		if rt == nil {
+			return scanImagesMsg{gen: gen, err: fmt.Errorf("no container runtime configured")}
+		}
+		images, err := rt.ListImages(ctx)
+		return scanImagesMsg{gen: gen, images: images, err: err}
+	}
+}
+
+func (m Model) startCheckCmd(images []runtime.LocalImage) tea.Cmd {
 	checker := m.checker
 	ctx := m.ctx
 	concurrency := m.concurrency
+	gen := m.scanGen
 
 	return func() tea.Msg {
-		ch := make(chan tea.Msg, 16)
+		ch := make(chan tea.Msg, max(16, len(images)+1))
 		go func() {
 			defer close(ch)
-			if rt == nil {
-				ch <- scanErrorMsg{err: fmt.Errorf("no container runtime configured")}
-				return
+			indicesByRef := make(map[string][]int, len(images))
+			for i, img := range images {
+				indicesByRef[img.Reference] = append(indicesByRef[img.Reference], i)
 			}
-			if checker == nil {
-				ch <- scanErrorMsg{err: fmt.Errorf("no registry checker configured")}
-				return
-			}
-
-			images, err := rt.ListImages(ctx)
-			if err != nil {
-				ch <- scanErrorMsg{err: err}
-				return
-			}
-
-			ch <- scanTotalMsg{total: len(images)}
-			if len(images) == 0 {
-				ch <- scanDoneMsg{}
-				return
-			}
+			var mu sync.Mutex
 
 			inputs := ImagesToInputs(images)
 			results := checker.CheckAll(ctx, inputs, concurrency, func(res registry.CheckResult) {
-				ch <- scanProgressMsg{result: res}
+				mu.Lock()
+				queue := indicesByRef[res.Reference]
+				idx := -1
+				if len(queue) > 0 {
+					idx = queue[0]
+					indicesByRef[res.Reference] = queue[1:]
+				}
+				mu.Unlock()
+				if idx >= 0 {
+					ch <- scanProgressMsg{gen: gen, index: idx, result: res}
+				}
 			})
-			ch <- scanDoneMsg{results: results}
+			ch <- scanDoneMsg{gen: gen, results: results}
 		}()
-		return scanStreamMsg{events: ch}
+		return scanStreamMsg{gen: gen, events: ch}
 	}
 }
 
@@ -518,7 +660,16 @@ func (m Model) renderScanning() string {
 	b.WriteString(fmt.Sprintf("%s %s\n", m.spinner.View(), progress))
 	if len(m.rows) > 0 {
 		b.WriteString("\n")
-		b.WriteString(m.renderInteractiveTable(false))
+		b.WriteString(m.renderInteractiveTable(true))
+		b.WriteString("\n\n")
+		b.WriteString(m.renderDetailPanel())
+		if m.banner != "" {
+			b.WriteString("\n\n")
+			b.WriteString(styleBannerWarn.Render(m.banner))
+		}
+		b.WriteString("\n\n")
+		b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [q] quit"))
+		return b.String()
 	}
 	b.WriteString("\n")
 	b.WriteString(styleHelp.Render("[q] quit"))
@@ -613,10 +764,15 @@ func (m Model) renderUpdatingOrDone() string {
 }
 
 func (m Model) renderInteractiveTable(showCursor bool) string {
+	now := m.now()
 	rows := make([][]string, len(m.rows))
 	for i, row := range m.rows {
 		res := row.Result
-		updatable := IsUpdatable(res.Kind)
+		ref := res.Reference
+		if ref == "" {
+			ref = row.Image.Reference
+		}
+		updatable := !row.Checking && IsUpdatable(res.Kind)
 
 		prefix := "  "
 		if showCursor && i == m.cursor {
@@ -624,16 +780,22 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 		}
 		checkCol := prefix + FormatCheckbox(updatable, m.selected[i])
 
+		latestCol := FormatLatest(res)
 		statusCol := FormatStatus(res.Kind, m.icons)
-		if ps, ok := m.pullStates[i]; ok {
+		if row.Checking {
+			latestCol = "-"
+			statusCol = styleStatusGray.Render(m.spinner.View() + " Checking...")
+		} else if ps, ok := m.pullStates[i]; ok {
 			statusCol = m.formatPullStatus(ps)
 		}
 
 		rows[i] = []string{
 			checkCol,
-			ImageName(res.Reference),
+			ImageName(ref),
 			FormatCurrent(res),
-			FormatLatest(res),
+			latestCol,
+			FormatSize(row.Image.Size),
+			FormatAge(row.Image.Created, now),
 			statusCol,
 		}
 	}
@@ -641,7 +803,7 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
-		Headers("", "IMAGE", "CURRENT", "LATEST", "STATUS").
+		Headers("", "IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			if row == table.HeaderRow {
@@ -679,10 +841,20 @@ func (m Model) renderDetailPanel() string {
 	if m.cursor < 0 || m.cursor >= len(m.rows) {
 		return ""
 	}
-	res := m.rows[m.cursor].Result
+	row := m.rows[m.cursor]
+	res := row.Result
+	ref := res.Reference
+	if ref == "" {
+		ref = row.Image.Reference
+	}
 
 	var lines []string
 	lines = append(lines, styleHeader.Render("What will change"))
+
+	if row.Checking {
+		lines = append(lines, fmt.Sprintf("Checking %s against remote registry...", ref))
+		return styleBox.Render(strings.Join(lines, "\n"))
+	}
 
 	switch res.Kind {
 	case semver.UpdatePatch, semver.UpdateMinor, semver.UpdateMajor:
@@ -719,14 +891,30 @@ func (m Model) renderDetailPanel() string {
 	return styleBox.Render(strings.Join(lines, "\n"))
 }
 
-// RenderTable renders a non-interactive rounded-border table of check results.
-func RenderTable(results []registry.CheckResult, icons bool) string {
-	rows := make([][]string, len(results))
-	for i, res := range results {
+// RenderTable renders a non-interactive rounded-border table of check entries.
+func RenderTable(entries []CheckEntry, icons bool) string {
+	return RenderTableAt(entries, icons, time.Now())
+}
+
+// RenderTableAt renders a non-interactive rounded-border table of check entries
+// using now for relative age formatting.
+func RenderTableAt(entries []CheckEntry, icons bool, now time.Time) string {
+	sorted := append([]CheckEntry(nil), entries...)
+	SortEntries(sorted)
+
+	rows := make([][]string, len(sorted))
+	for i, entry := range sorted {
+		res := entry.Result
+		ref := res.Reference
+		if ref == "" {
+			ref = entry.Image.Reference
+		}
 		rows[i] = []string{
-			ImageName(res.Reference),
+			ImageName(ref),
 			FormatCurrent(res),
 			FormatLatest(res),
+			FormatSize(entry.Image.Size),
+			FormatAge(entry.Image.Created, now),
 			FormatStatus(res.Kind, icons),
 		}
 	}
@@ -734,7 +922,7 @@ func RenderTable(results []registry.CheckResult, icons bool) string {
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(styleTableBorder).
-		Headers("IMAGE", "CURRENT", "LATEST", "STATUS").
+		Headers("IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS").
 		Rows(rows...).
 		StyleFunc(func(row, col int) lipgloss.Style {
 			if row == table.HeaderRow {

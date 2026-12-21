@@ -3,9 +3,11 @@ package tui
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -72,7 +74,7 @@ type fakeChecker struct {
 	results []registry.CheckResult
 }
 
-func (f *fakeChecker) CheckAll(_ context.Context, inputs []registry.ImageInput, _ int, onResult func(registry.CheckResult)) []registry.CheckResult {
+func (f *fakeChecker) CheckAll(_ context.Context, _ []registry.ImageInput, _ int, onResult func(registry.CheckResult)) []registry.CheckResult {
 	for _, res := range f.results {
 		if onResult != nil {
 			onResult(res)
@@ -113,20 +115,149 @@ func drainCmd(m Model, cmd tea.Cmd) (Model, []tea.Msg) {
 		m = next.(Model)
 		if nextCmd != nil {
 			// Stop re-enqueuing spinner ticks infinitely.
-			if _, isTick := msg.(tea.Msg); isTick {
-				if _, ok := msg.(scanStreamMsg); ok {
-					queue = append(queue, nextCmd)
-				} else if _, ok := msg.(scanTotalMsg); ok {
-					queue = append(queue, nextCmd)
-				} else if _, ok := msg.(scanProgressMsg); ok {
-					queue = append(queue, nextCmd)
-				} else if _, ok := msg.(pullResultMsg); ok {
-					queue = append(queue, nextCmd)
-				}
+			switch msg.(type) {
+			case scanImagesMsg, scanStreamMsg, scanProgressMsg, pullResultMsg:
+				queue = append(queue, nextCmd)
 			}
 		}
 	}
 	return m, seen
+}
+
+func TestNaturalCompareAndSort(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int // -1, 0, +1
+	}{
+		{"app:2", "app:10", -1},
+		{"node:8-alpine", "node:18-alpine", -1},
+		{"v1.2.0", "v1.10.0", -1},
+		{"img2", "img10", -1},
+		{"App2", "app10", -1},
+		{"App:1", "app:1", -1},
+		{"img99999999999999999999999999999", "img100000000000000000000000000000", -1},
+		{"v02", "v2", -1},
+		{"same", "same", 0},
+		{"z10", "z2", 1},
+	}
+
+	for _, tc := range cases {
+		got := NaturalCompare(tc.a, tc.b)
+		if got != tc.want {
+			t.Errorf("NaturalCompare(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+		if rev := NaturalCompare(tc.b, tc.a); rev != -tc.want {
+			t.Errorf("NaturalCompare(%q, %q) = %d, want %d", tc.b, tc.a, rev, -tc.want)
+		}
+	}
+
+	images := []runtime.LocalImage{
+		{Reference: "img10:latest", Tag: "latest"},
+		{Reference: "app:10", Tag: "10"},
+		{Reference: "node:18-alpine", Tag: "18-alpine"},
+		{Reference: "img2:latest", Tag: "latest"},
+		{Reference: "app:2", Tag: "2"},
+		{Reference: "node:8-alpine", Tag: "8-alpine"},
+		{Reference: "app:v1.10.0", Tag: "v1.10.0"},
+		{Reference: "app:v1.2.0", Tag: "v1.2.0"},
+	}
+	SortImages(images)
+
+	var gotRefs []string
+	for _, img := range images {
+		gotRefs = append(gotRefs, img.Reference)
+	}
+	wantRefs := []string{
+		"app:2",
+		"app:10",
+		"app:v1.2.0",
+		"app:v1.10.0",
+		"img2:latest",
+		"img10:latest",
+		"node:8-alpine",
+		"node:18-alpine",
+	}
+	if !reflect.DeepEqual(gotRefs, wantRefs) {
+		t.Errorf("SortImages = %v, want %v", gotRefs, wantRefs)
+	}
+
+	results := []registry.CheckResult{
+		{Reference: "app:10", CurrentTag: "10"},
+		{Reference: "img10:latest", CurrentTag: "latest"},
+		{Reference: "app:2", CurrentTag: "2"},
+		{Reference: "img2:latest", CurrentTag: "latest"},
+	}
+	SortResults(results)
+	var gotResRefs []string
+	for _, r := range results {
+		gotResRefs = append(gotResRefs, r.Reference)
+	}
+	wantResRefs := []string{"app:2", "app:10", "img2:latest", "img10:latest"}
+	if !reflect.DeepEqual(gotResRefs, wantResRefs) {
+		t.Errorf("SortResults = %v, want %v", gotResRefs, wantResRefs)
+	}
+}
+
+func TestFormatSize(t *testing.T) {
+	if got := FormatSize("512MB"); got != "512MB" {
+		t.Errorf("FormatSize(512MB) = %q, want %q", got, "512MB")
+	}
+	if got := FormatSize("  1.2GB "); got != "1.2GB" {
+		t.Errorf("FormatSize(trimmed) = %q, want %q", got, "1.2GB")
+	}
+	if got := FormatSize(""); got != "-" {
+		t.Errorf("FormatSize(\"\") = %q, want %q", got, "-")
+	}
+	if got := FormatSize("   "); got != "-" {
+		t.Errorf("FormatSize(spaces) = %q, want %q", got, "-")
+	}
+}
+
+func TestFormatAge(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name    string
+		created string
+		want    string
+	}{
+		{"empty", "", "-"},
+		{"invalid", "not-a-timestamp", "-"},
+		{"just now 0s", now.Format(time.RFC3339), "just now"},
+		{"just now 45s", now.Add(-45 * time.Second).Format(time.RFC3339), "just now"},
+		{"1 minute", now.Add(-1 * time.Minute).Format(time.RFC3339), "1 minute ago"},
+		{"54 minutes", now.Add(-54 * time.Minute).Format(time.RFC3339), "54 minutes ago"},
+		{"1 hour", now.Add(-1 * time.Hour).Format(time.RFC3339), "1 hour ago"},
+		{"5 hours", now.Add(-5 * time.Hour).Format(time.RFC3339), "5 hours ago"},
+		{"1 day", now.Add(-24 * time.Hour).Format(time.RFC3339), "1 day ago"},
+		{"6 days", now.Add(-6 * 24 * time.Hour).Format(time.RFC3339), "6 days ago"},
+		{"13 days", now.Add(-13 * 24 * time.Hour).Format(time.RFC3339), "13 days ago"},
+		{"2 weeks", now.Add(-14 * 24 * time.Hour).Format(time.RFC3339), "2 weeks ago"},
+		{"4 weeks", now.Add(-30 * 24 * time.Hour).Format(time.RFC3339), "4 weeks ago"},
+		{"2 months", now.Add(-60 * 24 * time.Hour).Format(time.RFC3339), "2 months ago"},
+		{"11 months", now.Add(-364 * 24 * time.Hour).Format(time.RFC3339), "11 months ago"},
+		{"1 year", now.Add(-365 * 24 * time.Hour).Format(time.RFC3339), "1 year ago"},
+		{"2 years", now.Add(-800 * 24 * time.Hour).Format(time.RFC3339), "2 years ago"},
+		{"rfc3339nano", now.Add(-2 * time.Hour).Format(time.RFC3339Nano), "2 hours ago"},
+		{"docker utc", now.Add(-3 * 24 * time.Hour).Format("2006-01-02 15:04:05 +0000 UTC"), "3 days ago"},
+		{"docker mst", now.Add(-3 * 24 * time.Hour).In(time.FixedZone("EST", -5*3600)).Format("2006-01-02 15:04:05 -0700 MST"), "3 days ago"},
+		{"unix seconds", "1797937200", "1 hour ago"}, // 2026-12-22 11:00:00 UTC (unix 1797940800 - 3600)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			created := tc.created
+			if tc.name == "unix seconds" {
+				created = "1797937200"
+				if now.Add(-1*time.Hour).Unix() != 1797937200 {
+					t.Fatalf("test assumption mismatch: got unix %d", now.Add(-1*time.Hour).Unix())
+				}
+			}
+			if got := FormatAge(created, now); got != tc.want {
+				t.Errorf("FormatAge(%q) = %q, want %q", created, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestStatusFormatting(t *testing.T) {
@@ -219,13 +350,117 @@ func TestFormatColumns(t *testing.T) {
 	}
 }
 
+func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	m := NewModel(context.Background(), Options{
+		Runtime: &fakeRuntime{kind: runtime.KindDocker},
+		Checker: &fakeChecker{},
+		Icons:   false,
+		Now:     func() time.Time { return now },
+	})
+
+	// Step 1: scanImagesMsg arrives with unsorted images -> sorted and pre-populated with Checking: true.
+	next, _ := m.Update(scanImagesMsg{
+		images: []runtime.LocalImage{
+			{Reference: "app:10", Tag: "10", Size: "200MB", Created: now.Add(-5 * time.Hour).Format(time.RFC3339)},
+			{Reference: "app:2", Tag: "2", Size: "120MB", Created: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339)},
+		},
+	})
+	m = next.(Model)
+
+	if m.state != stateScanning {
+		t.Fatalf("state = %v, want stateScanning", m.state)
+	}
+	if len(m.rows) != 2 {
+		t.Fatalf("len(rows) = %d, want 2", len(m.rows))
+	}
+	if m.rows[0].Image.Reference != "app:2" || m.rows[1].Image.Reference != "app:10" {
+		t.Fatalf("rows not naturally sorted: %+v", m.rows)
+	}
+	for i, row := range m.rows {
+		if !row.Checking {
+			t.Errorf("row %d Checking = false, want true", i)
+		}
+	}
+
+	scanView := m.View().Content
+	for _, want := range []string{"IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking..."} {
+		if !strings.Contains(scanView, want) {
+			t.Errorf("scanning view missing %q:\n%s", want, scanView)
+		}
+	}
+
+	// Cannot select row while still checking.
+	next, _ = m.Update(keySpecial(tea.KeySpace))
+	m = next.(Model)
+	if len(m.selected) != 0 {
+		t.Fatalf("expected checking row not to be selectable, got %v", m.selected)
+	}
+
+	// Step 2: scanProgressMsg arrives out of order (index 1 first) -> updates in-place without reordering!
+	next, _ = m.Update(scanProgressMsg{
+		index: 1,
+		result: registry.CheckResult{
+			Reference:    "app:10",
+			CurrentTag:   "10",
+			LatestTag:    "11",
+			NewReference: "app:11",
+			Kind:         semver.UpdateMajor,
+		},
+	})
+	m = next.(Model)
+	if m.state != stateScanning {
+		t.Fatalf("state = %v, want stateScanning while row 0 is still checking", m.state)
+	}
+	if !m.rows[0].Checking || m.rows[1].Checking {
+		t.Fatalf("unexpected Checking states: row0=%v row1=%v", m.rows[0].Checking, m.rows[1].Checking)
+	}
+	if m.rows[0].Image.Reference != "app:2" || m.rows[1].Image.Reference != "app:10" {
+		t.Fatalf("rows reordered unexpectedly: %v, %v", m.rows[0].Image.Reference, m.rows[1].Image.Reference)
+	}
+
+	// Can navigate and select row 1 while row 0 is still checking!
+	next, _ = m.Update(keyRune('j'))
+	m = next.(Model)
+	if m.cursor != 1 {
+		t.Fatalf("cursor = %d, want 1", m.cursor)
+	}
+	next, _ = m.Update(keySpecial(tea.KeySpace))
+	m = next.(Model)
+	if !m.selected[1] {
+		t.Fatalf("expected row 1 to be selectable while row 0 is still checking, selected=%v", m.selected)
+	}
+
+	// Step 3: row 0 completes, then scanDoneMsg arrives -> transitions to stateReady preserving selection.
+	next, _ = m.Update(scanProgressMsg{
+		index: 0,
+		result: registry.CheckResult{
+			Reference:  "app:2",
+			CurrentTag: "2",
+			LatestTag:  "2",
+			Kind:       semver.UpdateNone,
+		},
+	})
+	m = next.(Model)
+	next, _ = m.Update(scanDoneMsg{})
+	m = next.(Model)
+
+	if m.state != stateReady {
+		t.Fatalf("state = %v, want stateReady", m.state)
+	}
+	if !m.selected[1] || m.cursor != 1 {
+		t.Fatalf("expected cursor=1 and selected[1]=true preserved across scanDoneMsg, got cursor=%d selected=%v", m.cursor, m.selected)
+	}
+}
+
 func TestSelectionAndConfirmationGate(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	rt := &fakeRuntime{
 		kind: runtime.KindDocker,
 		images: []runtime.LocalImage{
-			{Reference: "redis:7.2.4"},
-			{Reference: "nextcloud:25.0.13-apache"},
-			{Reference: "nginx:1.24.0"},
+			{Reference: "redis:7.2.4", Tag: "7.2.4", Size: "130MB", Created: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+			{Reference: "nextcloud:25.0.13-apache", Tag: "25.0.13-apache", Size: "1.1GB", Created: now.Add(-3 * 24 * time.Hour).Format(time.RFC3339)},
+			{Reference: "nginx:1.24.0", Tag: "1.24.0", Size: "187MB", Created: now.Add(-6 * time.Hour).Format(time.RFC3339)},
 		},
 	}
 	checker := &fakeChecker{
@@ -257,6 +492,7 @@ func TestSelectionAndConfirmationGate(t *testing.T) {
 		Runtime: rt,
 		Checker: checker,
 		Icons:   true,
+		Now:     func() time.Time { return now },
 	})
 
 	// Run Init and drain scan stream to reach stateReady.
@@ -267,12 +503,33 @@ func TestSelectionAndConfirmationGate(t *testing.T) {
 	if len(m.rows) != 3 {
 		t.Fatalf("len(rows) = %d, want 3", len(m.rows))
 	}
+	// Rows are sorted naturally: nextcloud (0), nginx (1), redis (2).
+	if m.rows[0].Image.Reference != "nextcloud:25.0.13-apache" ||
+		m.rows[1].Image.Reference != "nginx:1.24.0" ||
+		m.rows[2].Image.Reference != "redis:7.2.4" {
+		t.Fatalf("unexpected row order: %+v", m.rows)
+	}
 
-	// Row 0 is UpdateNone: space should NOT select it.
-	next, _ := m.Update(keySpecial(tea.KeySpace))
+	// Verify SIZE and AGE columns appear in interactive view.
+	readyView := m.View().Content
+	for _, want := range []string{"SIZE", "AGE", "1.1GB", "3 days ago", "187MB", "6 hours ago", "130MB", "10 days ago"} {
+		if !strings.Contains(readyView, want) {
+			t.Errorf("ready view missing %q:\n%s", want, readyView)
+		}
+	}
+
+	// Move to row 2 (redis, UpdateNone): space should NOT select it.
+	next, _ := m.Update(keyRune('j'))
+	m = next.(Model)
+	next, _ = m.Update(keyRune('j'))
+	m = next.(Model)
+	if m.cursor != 2 {
+		t.Fatalf("cursor = %d, want 2", m.cursor)
+	}
+	next, _ = m.Update(keySpecial(tea.KeySpace))
 	m = next.(Model)
 	if len(m.selected) != 0 {
-		t.Fatalf("expected row 0 not to be selectable, got selected=%v", m.selected)
+		t.Fatalf("expected row 2 not to be selectable, got selected=%v", m.selected)
 	}
 
 	// Pressing enter on non-updatable row with 0 selected keeps stateReady and does not pull.
@@ -282,10 +539,10 @@ func TestSelectionAndConfirmationGate(t *testing.T) {
 		t.Fatalf("expected stateReady when no updatable target, got %v", m.state)
 	}
 
-	// Select all updatable rows with 'a'.
+	// Select all updatable rows with 'a' -> rows 0 and 1.
 	next, _ = m.Update(keyRune('a'))
 	m = next.(Model)
-	if !m.selected[1] || !m.selected[2] || m.selected[0] {
+	if !m.selected[0] || !m.selected[1] || m.selected[2] {
 		t.Fatalf("unexpected selection after 'a': %v", m.selected)
 	}
 
@@ -296,11 +553,13 @@ func TestSelectionAndConfirmationGate(t *testing.T) {
 		t.Fatalf("expected empty selection after 'n', got %v", m.selected)
 	}
 
-	// Move down to row 1 (nextcloud) and press enter without selecting -> targets row 1 in stateConfirm.
-	next, _ = m.Update(keyRune('j'))
+	// Move up to row 0 (nextcloud) and press enter without selecting -> targets row 0 in stateConfirm.
+	next, _ = m.Update(keyRune('k'))
 	m = next.(Model)
-	if m.cursor != 1 {
-		t.Fatalf("cursor = %d, want 1", m.cursor)
+	next, _ = m.Update(keyRune('k'))
+	m = next.(Model)
+	if m.cursor != 0 {
+		t.Fatalf("cursor = %d, want 0", m.cursor)
 	}
 	next, _ = m.Update(keySpecial(tea.KeyEnter))
 	m = next.(Model)
@@ -321,15 +580,15 @@ func TestSelectionAndConfirmationGate(t *testing.T) {
 		t.Fatalf("expected 0 pulls after esc, got %v", rt.PulledRefs())
 	}
 
-	// Toggle row 1 and row 2 with space, enter confirm, then cancel with 'n'.
+	// Toggle row 0 and row 1 with space, enter confirm, then cancel with 'n'.
 	next, _ = m.Update(keySpecial(tea.KeySpace))
 	m = next.(Model)
 	next, _ = m.Update(keySpecial(tea.KeyDown))
 	m = next.(Model)
 	next, _ = m.Update(keySpecial(tea.KeySpace))
 	m = next.(Model)
-	if !m.selected[1] || !m.selected[2] {
-		t.Fatalf("expected rows 1 and 2 selected, got %v", m.selected)
+	if !m.selected[0] || !m.selected[1] {
+		t.Fatalf("expected rows 0 and 1 selected, got %v", m.selected)
 	}
 
 	next, _ = m.Update(keyRune('u'))
@@ -375,8 +634,8 @@ func TestPullFailureReportedPerRow(t *testing.T) {
 	rt := &fakeRuntime{
 		kind: runtime.KindPodman,
 		images: []runtime.LocalImage{
-			{Reference: "app:1.0.0"},
-			{Reference: "db:2.0.0"},
+			{Reference: "app:1.0.0", Tag: "1.0.0"},
+			{Reference: "db:2.0.0", Tag: "2.0.0"},
 		},
 		pullFn: func(_ context.Context, ref string) error {
 			if ref == "db:2.1.0" {
@@ -461,41 +720,59 @@ func TestDetailPanelContents(t *testing.T) {
 }
 
 func TestRenderTable(t *testing.T) {
-	results := []registry.CheckResult{
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	entries := []CheckEntry{
 		{
-			Reference:    "nextcloud:25.0.13-apache",
-			CurrentTag:   "25.0.13-apache",
-			LatestTag:    "31.0.0-apache",
-			NewReference: "nextcloud:31.0.0-apache",
-			Kind:         semver.UpdateMajor,
+			Image: runtime.LocalImage{Reference: "redis:7.2.4", Tag: "7.2.4", Size: "130MB", Created: now.Add(-14 * 24 * time.Hour).Format(time.RFC3339)},
+			Result: registry.CheckResult{
+				Reference:  "redis:7.2.4",
+				CurrentTag: "7.2.4",
+				LatestTag:  "7.2.4",
+				Kind:       semver.UpdateNone,
+			},
 		},
 		{
-			Reference:     "alpine:latest",
-			CurrentTag:    "latest",
-			LatestTag:     "latest",
-			CurrentDigest: "sha256:11111119999",
-			RemoteDigest:  "sha256:22222229999",
-			Kind:          semver.UpdateDigest,
+			Image: runtime.LocalImage{Reference: "nextcloud:25.0.13-apache", Tag: "25.0.13-apache", Size: "1.1GB", Created: now.Add(-45 * time.Minute).Format(time.RFC3339)},
+			Result: registry.CheckResult{
+				Reference:    "nextcloud:25.0.13-apache",
+				CurrentTag:   "25.0.13-apache",
+				LatestTag:    "31.0.0-apache",
+				NewReference: "nextcloud:31.0.0-apache",
+				Kind:         semver.UpdateMajor,
+			},
 		},
 		{
-			Reference:  "redis:7.2.4",
-			CurrentTag: "7.2.4",
-			LatestTag:  "7.2.4",
-			Kind:       semver.UpdateNone,
+			Image: runtime.LocalImage{Reference: "alpine:latest", Tag: "latest"},
+			Result: registry.CheckResult{
+				Reference:     "alpine:latest",
+				CurrentTag:    "latest",
+				LatestTag:     "latest",
+				CurrentDigest: "sha256:11111119999",
+				RemoteDigest:  "sha256:22222229999",
+				Kind:          semver.UpdateDigest,
+			},
 		},
 	}
 
-	out := RenderTable(results, true)
-	for _, want := range []string{"IMAGE", "CURRENT", "LATEST", "STATUS", "nextcloud", "31.0.0-apache", "latest (1111111)", "latest (2222222)", "Up to date", "╭", "╯"} {
+	out := RenderTableAt(entries, true, now)
+	for _, want := range []string{"IMAGE", "CURRENT", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "45 minutes ago", "130MB", "2 weeks ago", "latest (1111111)", "latest (2222222)", "Up to date", "╭", "╯"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("RenderTable output missing %q:\n%s", want, out)
+			t.Errorf("RenderTableAt output missing %q:\n%s", want, out)
 		}
 	}
 	if strings.Contains(out, "TIME") {
-		t.Errorf("RenderTable output unexpectedly contains TIME column:\n%s", out)
+		t.Errorf("RenderTableAt output unexpectedly contains TIME column:\n%s", out)
 	}
 
-	outNoIcons := RenderTable(results, false)
+	// Verify natural sorting in RenderTableAt: alpine < nextcloud < redis.
+	idxAlpine := strings.Index(out, "alpine")
+	idxNextcloud := strings.Index(out, "nextcloud")
+	idxRedis := strings.Index(out, "redis")
+	if !(idxAlpine < idxNextcloud && idxNextcloud < idxRedis) {
+		t.Errorf("RenderTableAt not naturally sorted: alpine=%d nextcloud=%d redis=%d\n%s", idxAlpine, idxNextcloud, idxRedis, out)
+	}
+
+	outNoIcons := RenderTable(entries, false)
 	if strings.Contains(outNoIcons, glyphUpdate) || strings.Contains(outNoIcons, glyphUpToDate) {
 		t.Errorf("RenderTable(icons=false) unexpectedly contains glyphs:\n%s", outNoIcons)
 	}
