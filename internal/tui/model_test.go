@@ -91,15 +91,40 @@ func (f *fakeRuntime) PulledRefs() []string {
 
 type fakeChecker struct {
 	results []registry.CheckResult
+
+	mu     sync.Mutex
+	calls  int
+	inputs [][]registry.ImageInput
 }
 
-func (f *fakeChecker) CheckAll(_ context.Context, _ []registry.ImageInput, _ int, onResult func(registry.CheckResult)) []registry.CheckResult {
+func (f *fakeChecker) CheckAll(_ context.Context, inputs []registry.ImageInput, _ int, onResult func(registry.CheckResult)) []registry.CheckResult {
+	copied := append([]registry.ImageInput(nil), inputs...)
+	f.mu.Lock()
+	f.calls++
+	f.inputs = append(f.inputs, copied)
+	f.mu.Unlock()
+
 	for _, res := range f.results {
 		if onResult != nil {
 			onResult(res)
 		}
 	}
 	return f.results
+}
+
+func (f *fakeChecker) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *fakeChecker) LastInputs() []registry.ImageInput {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.inputs) == 0 {
+		return nil
+	}
+	return append([]registry.ImageInput(nil), f.inputs[len(f.inputs)-1]...)
 }
 
 func keyRune(r rune) tea.KeyPressMsg {
@@ -457,8 +482,8 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	// Step 1: scanImagesMsg arrives with unsorted images -> sorted and pre-populated with Checking: true.
 	next, _ := m.Update(scanImagesMsg{
 		images: []runtime.LocalImage{
-			{Reference: "app:10", Tag: "10", Size: "200MB", Created: now.Add(-5 * time.Hour).Format(time.RFC3339)},
-			{Reference: "app:2", Tag: "2", Size: "120MB", Created: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339)},
+			{Reference: "app:10", Tag: "10", Size: "200MB", Created: now.Add(-5 * time.Hour).Format(time.RFC3339), RepoDigests: []string{"app@sha256:aaa"}},
+			{Reference: "app:2", Tag: "2", Size: "120MB", Created: now.Add(-2 * 24 * time.Hour).Format(time.RFC3339), RepoDigests: []string{"app@sha256:bbb"}},
 		},
 	})
 	m = next.(Model)
@@ -648,9 +673,9 @@ func TestSelectionAndConfirmationGate(t *testing.T) {
 	rt := &fakeRuntime{
 		kind: runtime.KindDocker,
 		images: []runtime.LocalImage{
-			{Reference: "redis:7.2.4", Tag: "7.2.4", Size: "130MB", Created: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
-			{Reference: "nextcloud:25.0.13-apache", Tag: "25.0.13-apache", Size: "1.1GB", Created: now.Add(-3 * 24 * time.Hour).Format(time.RFC3339)},
-			{Reference: "nginx:1.24.0", Tag: "1.24.0", Size: "187MB", Created: now.Add(-6 * time.Hour).Format(time.RFC3339)},
+			{Reference: "redis:7.2.4", Tag: "7.2.4", Size: "130MB", Created: now.Add(-10 * 24 * time.Hour).Format(time.RFC3339), RepoDigests: []string{"redis@sha256:111"}},
+			{Reference: "nextcloud:25.0.13-apache", Tag: "25.0.13-apache", Size: "1.1GB", Created: now.Add(-3 * 24 * time.Hour).Format(time.RFC3339), RepoDigests: []string{"nextcloud@sha256:222"}},
+			{Reference: "nginx:1.24.0", Tag: "1.24.0", Size: "187MB", Created: now.Add(-6 * time.Hour).Format(time.RFC3339), RepoDigests: []string{"nginx@sha256:333"}},
 		},
 	}
 	checker := &fakeChecker{
@@ -824,8 +849,8 @@ func TestPullFailureReportedPerRow(t *testing.T) {
 	rt := &fakeRuntime{
 		kind: runtime.KindPodman,
 		images: []runtime.LocalImage{
-			{Reference: "app:1.0.0", Tag: "1.0.0"},
-			{Reference: "db:2.0.0", Tag: "2.0.0"},
+			{Reference: "app:1.0.0", Tag: "1.0.0", RepoDigests: []string{"app@sha256:111"}},
+			{Reference: "db:2.0.0", Tag: "2.0.0", RepoDigests: []string{"db@sha256:222"}},
 		},
 		pullFn: func(_ context.Context, ref string) error {
 			if ref == "db:2.1.0" {
@@ -1387,11 +1412,11 @@ func TestGroupByHashToggle(t *testing.T) {
 	rt := &fakeRuntime{
 		kind: runtime.KindDocker,
 		images: []runtime.LocalImage{
-			{ID: "sha256:3f2c1a0", Reference: "alpine:3.20", Tag: "3.20", Size: "7.8MB"},
-			{ID: "sha256:a1b2c3d", Reference: "api:dev", Tag: "dev", Size: "245MB"},
-			{ID: "sha256:9f8e7d6", Reference: "base-nginx:1.25", Tag: "1.25", Size: "187MB"},
-			{ID: "sha256:a1b2c3d", Reference: "org/api:v2", Tag: "v2", Size: "245MB"},
-			{ID: "sha256:9f8e7d6", Reference: "reverse-proxy:latest", Tag: "latest", Size: "187MB"},
+			{ID: "sha256:3f2c1a0", Reference: "alpine:3.20", Tag: "3.20", Size: "7.8MB", RepoDigests: []string{"alpine@sha256:111"}},
+			{ID: "sha256:a1b2c3d", Reference: "api:dev", Tag: "dev", Size: "245MB", RepoDigests: []string{"api@sha256:222"}},
+			{ID: "sha256:9f8e7d6", Reference: "base-nginx:1.25", Tag: "1.25", Size: "187MB", RepoDigests: []string{"base-nginx@sha256:333"}},
+			{ID: "sha256:a1b2c3d", Reference: "org/api:v2", Tag: "v2", Size: "245MB", RepoDigests: []string{"org/api@sha256:444"}},
+			{ID: "sha256:9f8e7d6", Reference: "reverse-proxy:latest", Tag: "latest", Size: "187MB", RepoDigests: []string{"reverse-proxy@sha256:555"}},
 		},
 	}
 	checker := &fakeChecker{
@@ -1472,8 +1497,8 @@ func TestPullProgressStreamingAndBar(t *testing.T) {
 	rt := &fakeRuntime{
 		kind: runtime.KindDocker,
 		images: []runtime.LocalImage{
-			{Reference: "app:1.0.0", Tag: "1.0.0"},
-			{Reference: "db:2.0.0", Tag: "2.0.0"},
+			{Reference: "app:1.0.0", Tag: "1.0.0", RepoDigests: []string{"app@sha256:111"}},
+			{Reference: "db:2.0.0", Tag: "2.0.0", RepoDigests: []string{"db@sha256:222"}},
 		},
 		pullProgressFn: func(_ context.Context, ref string, onProgress func(runtime.PullProgress)) error {
 			if onProgress != nil {
@@ -2317,10 +2342,10 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 		// and aligns with Up to date / Patch / New digest status labels across all animation frames.
 		next, _ := m.Update(scanImagesMsg{
 			images: []runtime.LocalImage{
-				{Reference: "alpha:1.0.0", Tag: "1.0.0", Size: "100MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
-				{Reference: "beta:1.0.0", Tag: "1.0.0", Size: "110MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
-				{Reference: "gamma:1.0.0", Tag: "1.0.0", Size: "120MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
-				{Reference: "nginx:1.25.0", Tag: "1.25.0", Size: "187MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
+				{Reference: "alpha:1.0.0", Tag: "1.0.0", Size: "100MB", Created: now.Add(-time.Hour).Format(time.RFC3339), RepoDigests: []string{"alpha@sha256:111"}},
+				{Reference: "beta:1.0.0", Tag: "1.0.0", Size: "110MB", Created: now.Add(-time.Hour).Format(time.RFC3339), RepoDigests: []string{"beta@sha256:222"}},
+				{Reference: "gamma:1.0.0", Tag: "1.0.0", Size: "120MB", Created: now.Add(-time.Hour).Format(time.RFC3339), RepoDigests: []string{"gamma@sha256:333"}},
+				{Reference: "nginx:1.25.0", Tag: "1.25.0", Size: "187MB", Created: now.Add(-time.Hour).Format(time.RFC3339), RepoDigests: []string{"nginx@sha256:444"}},
 			},
 		})
 		m = next.(Model)
@@ -2436,4 +2461,264 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 			t.Errorf("advanced m.titleSpinner.View() = %q, want %q", got, spinner.Dot.Frames[1])
 		}
 	})
+}
+
+func TestLocalImagesSkipCheckingAndScanTotal(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	t.Run("mixed local and remote images skip local checking and count only remote in scanTotal", func(t *testing.T) {
+		checker := &fakeChecker{
+			results: []registry.CheckResult{
+				{
+					Reference:    "m-remote:1.0.0",
+					CurrentTag:   "1.0.0",
+					LatestTag:    "1.0.1",
+					NewReference: "m-remote:1.0.1",
+					Kind:         semver.UpdatePatch,
+				},
+				{
+					Reference:  "z-remote:2.0.0",
+					CurrentTag: "2.0.0",
+					LatestTag:  "2.0.0",
+					Kind:       semver.UpdateNone,
+				},
+			},
+		}
+		images := []runtime.LocalImage{
+			{Reference: "z-remote:2.0.0", Tag: "2.0.0", Size: "200MB", Created: now.Add(-2 * time.Hour).Format(time.RFC3339), RepoDigests: []string{"z-remote@sha256:222"}},
+			{Reference: "a-local:dev", Tag: "dev", Size: "50MB", Created: now.Add(-1 * time.Hour).Format(time.RFC3339), RepoDigests: nil},
+			{Reference: "m-remote:1.0.0", Tag: "1.0.0", Size: "100MB", Created: now.Add(-3 * time.Hour).Format(time.RFC3339), RepoDigests: []string{"m-remote@sha256:111"}},
+		}
+
+		m := NewModel(context.Background(), Options{
+			Runtime: &fakeRuntime{kind: runtime.KindDocker, images: images},
+			Checker: checker,
+			Icons:   false,
+			Now:     func() time.Time { return now },
+		})
+
+		next, cmd := m.Update(scanImagesMsg{images: images})
+		m = next.(Model)
+
+		if m.state != stateScanning {
+			t.Fatalf("state = %v, want stateScanning", m.state)
+		}
+		if m.scanTotal != 2 {
+			t.Fatalf("scanTotal = %d, want 2 (only remote images)", m.scanTotal)
+		}
+		if len(m.rows) != 3 {
+			t.Fatalf("len(rows) = %d, want 3", len(m.rows))
+		}
+
+		// Sorted order: a-local:dev (0), m-remote:1.0.0 (1), z-remote:2.0.0 (2).
+		localRow := m.rows[0]
+		if localRow.Image.Reference != "a-local:dev" {
+			t.Fatalf("rows[0].Reference = %q, want a-local:dev", localRow.Image.Reference)
+		}
+		if localRow.Checking {
+			t.Errorf("local row Checking = true, want false")
+		}
+		wantLocalRes := registry.CheckResult{
+			Reference:  "a-local:dev",
+			CurrentTag: "dev",
+			LatestTag:  "dev",
+			Kind:       semver.UpdateSkipped,
+		}
+		if !reflect.DeepEqual(localRow.Result, wantLocalRes) {
+			t.Errorf("local row Result = %+v, want %+v", localRow.Result, wantLocalRes)
+		}
+		if !m.rows[1].Checking || !m.rows[2].Checking {
+			t.Errorf("remote rows Checking = (%v, %v), want (true, true)", m.rows[1].Checking, m.rows[2].Checking)
+		}
+
+		// Verify 0/2 in title and local row not rendered as Checking in the table.
+		scanView := stripANSI(m.View().Content)
+		titleLine, _, _ := strings.Cut(scanView, "\n")
+		if !strings.HasSuffix(titleLine, "0/2") {
+			t.Errorf("scanning title = %q, want suffix 0/2", titleLine)
+		}
+		if strings.Contains(titleLine, "0/3") {
+			t.Errorf("scanning title = %q, unexpectedly contains 0/3", titleLine)
+		}
+		_, dataRows := tableHeaderAndDataRows(scanView)
+		if len(dataRows) != 3 {
+			t.Fatalf("got %d table rows, want 3\n%s", len(dataRows), scanView)
+		}
+		if strings.Contains(dataRows[0][6], "Checking") {
+			t.Errorf("local row STATUS = %q, must not show Checking", dataRows[0][6])
+		}
+		if !strings.Contains(dataRows[1][6], "Checking") || !strings.Contains(dataRows[2][6], "Checking") {
+			t.Errorf("remote rows STATUS = (%q, %q), want Checking", dataRows[1][6], dataRows[2][6])
+		}
+
+		// Space on local row does not report "still being checked".
+		next, _ = m.Update(keySpecial(tea.KeySpace))
+		m = next.(Model)
+		if m.banner != "Selected image has no available update." {
+			t.Errorf("banner on space = %q, want %q", m.banner, "Selected image has no available update.")
+		}
+
+		// Drain startCheckCmd: verify checker receives ONLY remote images and progress updates map to rows 1 & 2.
+		var sawIndices []int
+		queue := []tea.Cmd{cmd}
+		midChecked := false
+		for len(queue) > 0 {
+			c := queue[0]
+			queue = queue[1:]
+			if c == nil {
+				continue
+			}
+			msg := c()
+			if msg == nil {
+				continue
+			}
+			if pm, ok := msg.(scanProgressMsg); ok {
+				sawIndices = append(sawIndices, pm.index)
+			}
+			nextModel, nextCmd := m.Update(msg)
+			m = nextModel.(Model)
+			if !midChecked && m.scanDone == 1 {
+				midChecked = true
+				midTitle, _, _ := strings.Cut(stripANSI(m.View().Content), "\n")
+				if !strings.HasSuffix(midTitle, "1/2") {
+					t.Errorf("mid-scan title = %q, want suffix 1/2", midTitle)
+				}
+			}
+			if nextCmd != nil {
+				queue = append(queue, nextCmd)
+			}
+		}
+
+		if !midChecked {
+			t.Fatalf("expected to observe mid-scan 1/2 progress")
+		}
+		if !reflect.DeepEqual(sawIndices, []int{1, 2}) {
+			t.Errorf("scanProgressMsg indices = %v, want [1 2] (actual m.rows indices)", sawIndices)
+		}
+		if m.state != stateReady {
+			t.Fatalf("state = %v, want stateReady", m.state)
+		}
+		if checker.Calls() != 1 {
+			t.Fatalf("checker.Calls() = %d, want 1", checker.Calls())
+		}
+		gotInputs := checker.LastInputs()
+		wantInputs := []registry.ImageInput{
+			{Reference: "m-remote:1.0.0", RepoDigests: []string{"m-remote@sha256:111"}},
+			{Reference: "z-remote:2.0.0", RepoDigests: []string{"z-remote@sha256:222"}},
+		}
+		if !reflect.DeepEqual(gotInputs, wantInputs) {
+			t.Errorf("checker inputs = %+v, want %+v (local image must be excluded)", gotInputs, wantInputs)
+		}
+		if m.rows[0].Checking || m.rows[0].Result.Kind != semver.UpdateSkipped {
+			t.Errorf("local row mutated unexpectedly: %+v", m.rows[0])
+		}
+		if m.rows[1].Checking || m.rows[1].Result.Kind != semver.UpdatePatch || m.rows[1].Result.LatestTag != "1.0.1" {
+			t.Errorf("row 1 result = %+v, want UpdatePatch 1.0.1", m.rows[1])
+		}
+		if m.rows[2].Checking || m.rows[2].Result.Kind != semver.UpdateNone {
+			t.Errorf("row 2 result = %+v, want UpdateNone", m.rows[2])
+		}
+	})
+
+	t.Run("groupByHash maps remote indices to post-sort rows", func(t *testing.T) {
+		checker := &fakeChecker{
+			results: []registry.CheckResult{
+				{Reference: "z-shared:2.0.0", CurrentTag: "2.0.0", LatestTag: "2.1.0", NewReference: "z-shared:2.1.0", Kind: semver.UpdateMinor},
+				{Reference: "m-remote:1.0.0", CurrentTag: "1.0.0", LatestTag: "1.0.0", Kind: semver.UpdateNone},
+			},
+		}
+		// Shared ID groups z-shared right after a-local at index 1, pushing m-remote to index 2.
+		images := []runtime.LocalImage{
+			{ID: "sha256:shared1", Reference: "a-local:dev", Tag: "dev", RepoDigests: nil},
+			{ID: "sha256:other2", Reference: "m-remote:1.0.0", Tag: "1.0.0", RepoDigests: []string{"m-remote@sha256:111"}},
+			{ID: "sha256:shared1", Reference: "z-shared:2.0.0", Tag: "2.0.0", RepoDigests: []string{"z-shared@sha256:222"}},
+		}
+		m := NewModel(context.Background(), Options{
+			Runtime: &fakeRuntime{kind: runtime.KindDocker, images: images},
+			Checker: checker,
+			Now:     func() time.Time { return now },
+		})
+		m.groupByHash = true
+
+		m, _ = drainCmd(m, m.Init())
+		if m.state != stateReady {
+			t.Fatalf("state = %v, want stateReady", m.state)
+		}
+		if m.rows[0].Image.Reference != "a-local:dev" || m.rows[1].Image.Reference != "z-shared:2.0.0" || m.rows[2].Image.Reference != "m-remote:1.0.0" {
+			t.Fatalf("unexpected grouped rows order: %+v", m.rows)
+		}
+		if m.rows[0].Result.Kind != semver.UpdateSkipped {
+			t.Errorf("rows[0] Kind = %v, want UpdateSkipped", m.rows[0].Result.Kind)
+		}
+		if m.rows[1].Result.Kind != semver.UpdateMinor || m.rows[1].Result.LatestTag != "2.1.0" {
+			t.Errorf("rows[1] Result = %+v, want z-shared UpdateMinor 2.1.0", m.rows[1].Result)
+		}
+		if m.rows[2].Result.Kind != semver.UpdateNone {
+			t.Errorf("rows[2] Result = %+v, want m-remote UpdateNone", m.rows[2].Result)
+		}
+	})
+}
+
+func TestAllLocalImagesTransitionImmediatelyToReady(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	images := []runtime.LocalImage{
+		{Reference: "my-local:dev", Tag: "dev", Size: "80MB", Created: now.Add(-time.Hour).Format(time.RFC3339), RepoDigests: nil},
+		{Reference: "another-local:1.0.0", Tag: "1.0.0", Size: "40MB", Created: now.Add(-2 * time.Hour).Format(time.RFC3339), RepoDigests: []string{}},
+	}
+
+	checker := &fakeChecker{}
+	m := NewModel(context.Background(), Options{
+		Runtime: &fakeRuntime{kind: runtime.KindDocker, images: images},
+		Checker: checker,
+		Icons:   false,
+		Now:     func() time.Time { return now },
+	})
+
+	m, _ = drainCmd(m, m.Init())
+
+	if m.state != stateReady {
+		t.Fatalf("state = %v, want stateReady", m.state)
+	}
+	if m.scanErr != nil {
+		t.Fatalf("scanErr = %v, want nil", m.scanErr)
+	}
+	if m.scanTotal != 0 || m.scanDone != 0 {
+		t.Errorf("scan progress = (%d/%d), want (0/0)", m.scanDone, m.scanTotal)
+	}
+	if checker.Calls() != 0 {
+		t.Errorf("checker.Calls() = %d, want 0", checker.Calls())
+	}
+	if len(m.rows) != 2 {
+		t.Fatalf("len(rows) = %d, want 2", len(m.rows))
+	}
+	for i, row := range m.rows {
+		if row.Checking {
+			t.Errorf("row %d Checking = true, want false", i)
+		}
+		if row.Result.Kind != semver.UpdateSkipped {
+			t.Errorf("row %d Kind = %v, want UpdateSkipped", i, row.Result.Kind)
+		}
+	}
+
+	view := stripANSI(m.View().Content)
+	for _, forbidden := range []string{"Checking", "Checking local images...", "0/0"} {
+		if strings.Contains(view, forbidden) {
+			t.Errorf("ready view unexpectedly contains %q:\n%s", forbidden, view)
+		}
+	}
+	if !strings.Contains(view, "[r] re-scan") {
+		t.Errorf("ready view missing ready footer help:\n%s", view)
+	}
+
+	// Verify all-local images succeed even when Checker is nil.
+	mNilChecker := NewModel(context.Background(), Options{
+		Runtime: &fakeRuntime{kind: runtime.KindDocker, images: images},
+		Checker: nil,
+		Now:     func() time.Time { return now },
+	})
+	next, cmd := mNilChecker.Update(scanImagesMsg{images: images})
+	mNilChecker = next.(Model)
+	if mNilChecker.state != stateReady || mNilChecker.scanErr != nil || cmd != nil {
+		t.Fatalf("all-local with nil checker got state=%v err=%v cmd=%v, want stateReady, nil, nil", mNilChecker.state, mNilChecker.scanErr, cmd)
+	}
 }

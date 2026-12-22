@@ -280,28 +280,48 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.scanErr = nil
 		m.scanDone = 0
-		m.scanTotal = len(images)
 		m.cursor = 0
 		m.selected = make(map[int]bool)
 		m.pullStates = make(map[int]pullState)
 		m.confirmTargets = nil
 		m.rows = make([]Row, len(images))
 		for i, img := range images {
-			m.rows[i] = Row{
-				Image: img,
-				Result: registry.CheckResult{
-					Reference:  img.Reference,
-					CurrentTag: img.Tag,
-				},
-				Checking: true,
+			if len(img.RepoDigests) == 0 {
+				m.rows[i] = Row{
+					Image: img,
+					Result: registry.CheckResult{
+						Reference:  img.Reference,
+						CurrentTag: img.Tag,
+						LatestTag:  img.Tag,
+						Kind:       semver.UpdateSkipped,
+					},
+					Checking: false,
+				}
+			} else {
+				m.rows[i] = Row{
+					Image: img,
+					Result: registry.CheckResult{
+						Reference:  img.Reference,
+						CurrentTag: img.Tag,
+					},
+					Checking: true,
+				}
 			}
 		}
 		if m.groupByHash {
 			m.applySortOrder()
-			images = m.images()
 		}
 
-		if len(images) == 0 {
+		var toCheck []runtime.LocalImage
+		for _, row := range m.rows {
+			if row.Checking {
+				toCheck = append(toCheck, row.Image)
+			}
+		}
+		m.scanTotal = len(toCheck)
+
+		if len(images) == 0 || len(toCheck) == 0 {
+			m.scanEvents = nil
 			m.state = stateReady
 			return m, nil
 		}
@@ -312,7 +332,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.state = stateReady
 			return m, nil
 		}
-		return m, m.startCheckCmd(images)
+		return m, m.startCheckCmd(m.rows)
 
 	case scanStreamMsg:
 		if msg.gen != m.scanGen {
@@ -344,11 +364,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			for i := range m.rows {
 				if !m.rows[i].Checking {
-					continue
-				}
-				if i < len(msg.results) && msg.results[i].Reference == m.rows[i].Image.Reference {
-					m.rows[i].Result = msg.results[i]
-					m.rows[i].Checking = false
 					continue
 				}
 				if q := byRef[m.rows[i].Image.Reference]; len(q) > 0 {
@@ -655,23 +670,29 @@ func (m Model) listImagesCmd() tea.Cmd {
 	}
 }
 
-func (m Model) startCheckCmd(images []runtime.LocalImage) tea.Cmd {
+func (m Model) startCheckCmd(rows []Row) tea.Cmd {
 	checker := m.checker
 	ctx := m.ctx
 	concurrency := m.concurrency
 	gen := m.scanGen
 
+	var toCheck []runtime.LocalImage
+	indicesByRef := make(map[string][]int)
+	for i, row := range rows {
+		if !row.Checking {
+			continue
+		}
+		toCheck = append(toCheck, row.Image)
+		indicesByRef[row.Image.Reference] = append(indicesByRef[row.Image.Reference], i)
+	}
+
 	return func() tea.Msg {
-		ch := make(chan tea.Msg, max(16, len(images)+1))
+		ch := make(chan tea.Msg, max(16, len(toCheck)+1))
 		go func() {
 			defer close(ch)
-			indicesByRef := make(map[string][]int, len(images))
-			for i, img := range images {
-				indicesByRef[img.Reference] = append(indicesByRef[img.Reference], i)
-			}
 			var mu sync.Mutex
 
-			inputs := ImagesToInputs(images)
+			inputs := ImagesToInputs(toCheck)
 			results := checker.CheckAll(ctx, inputs, concurrency, func(res registry.CheckResult) {
 				mu.Lock()
 				queue := indicesByRef[res.Reference]
@@ -1244,14 +1265,6 @@ func formatDiskSummary(s DiskSummary) string {
 // FormatBottomTotal formats the deduplicated disk summary line displayed below the table.
 func FormatBottomTotal(images []runtime.LocalImage) string {
 	return formatDiskSummary(computeDiskSummaryImages(images))
-}
-
-func (m Model) images() []runtime.LocalImage {
-	imgs := make([]runtime.LocalImage, len(m.rows))
-	for i, row := range m.rows {
-		imgs[i] = row.Image
-	}
-	return imgs
 }
 
 func normalizeImageID(id string) string {
