@@ -30,6 +30,7 @@ var (
 	styleRegDocker = lipgloss.NewStyle().Foreground(lipgloss.Color("#2496ED"))
 	styleRegAWS    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF9900"))
 	styleRegGitHub = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF"))
+	styleRegRemote = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF"))
 	styleRegLocal  = lipgloss.NewStyle().Foreground(colorGray)
 
 	styleTitle = lipgloss.NewStyle().

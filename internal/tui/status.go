@@ -23,6 +23,7 @@ const (
 	glyphRegGitHub = "\U000f02a4 " // Nerd Font nf-md-github
 	glyphRegAWS    = "\uf270 "     // Nerd Font nf-fa-amazon
 	glyphRegDocker = "\U000f0868 " // Nerd Font nf-md-docker
+	glyphRegRemote = "\U000f015f " // Nerd Font nf-md-cloud
 )
 
 // IsUpdatable reports whether kind represents an available update that can be pulled.
@@ -144,7 +145,7 @@ func FormatImageDisplay(ref string, repoDigests []string, icons bool) string {
 	case !hasRegistryHost(host):
 		return styleRegDocker.Render(glyphRegDocker) + name
 	default:
-		return name
+		return styleRegRemote.Render(glyphRegRemote) + name
 	}
 }
 

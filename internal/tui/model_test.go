@@ -1771,10 +1771,12 @@ func TestFormatImageDisplay(t *testing.T) {
 		{"icons false ghcr", "ghcr.io/org/app:latest", digests, false, "ghcr.io/org/app", "ghcr.io/org/app"},
 		{"icons false docker library", "docker.io/library/nginx:latest", digests, false, "docker.io/library/nginx", "docker.io/library/nginx"},
 		{"icons false custom", "quay.io/foo/bar:1.0", digests, false, "quay.io/foo/bar", "quay.io/foo/bar"},
+		{"icons false registry.k8s.io", "registry.k8s.io/kubectl:v1.31.0", digests, false, "registry.k8s.io/kubectl", "registry.k8s.io/kubectl"},
 		{"icons false local", "my-local-app:dev", nil, false, "my-local-app", "my-local-app"},
 
 		{"local nil repoDigests", "my-local-app:dev", nil, true, styleRegLocal.Render(glyphRegLocal) + "my-local-app", glyphRegLocal + "my-local-app"},
 		{"local empty repoDigests with registry prefix", "ghcr.io/org/local-dev:1.0", []string{}, true, styleRegLocal.Render(glyphRegLocal) + "ghcr.io/org/local-dev", glyphRegLocal + "ghcr.io/org/local-dev"},
+		{"local empty repoDigests with unknown remote host", "registry.k8s.io/kubectl:v1.31.0", []string{}, true, styleRegLocal.Render(glyphRegLocal) + "registry.k8s.io/kubectl", glyphRegLocal + "registry.k8s.io/kubectl"},
 
 		{"ghcr", "ghcr.io/org/app:latest", digests, true, styleRegGitHub.Render(glyphRegGitHub) + "org/app", glyphRegGitHub + "org/app"},
 		{"aws private ecr", "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/platform/api:2.1.0", digests, true, styleRegAWS.Render(glyphRegAWS) + "platform/api", "\uf270 platform/api"},
@@ -1787,9 +1789,15 @@ func TestFormatImageDisplay(t *testing.T) {
 		{"unqualified single", "nginx:1.25", digests, true, styleRegDocker.Render(glyphRegDocker) + "nginx", glyphRegDocker + "nginx"},
 		{"unqualified org", "linuxserver/sonarr:latest", digests, true, styleRegDocker.Render(glyphRegDocker) + "linuxserver/sonarr", glyphRegDocker + "linuxserver/sonarr"},
 
-		{"custom quay.io", "quay.io/coreos/etcd:v3.5.0", digests, true, "quay.io/coreos/etcd", "quay.io/coreos/etcd"},
-		{"custom localhost port", "localhost:5000/my-app:dev", digests, true, "localhost:5000/my-app", "localhost:5000/my-app"},
-		{"custom localhost", "localhost/my-app:dev", digests, true, "localhost/my-app", "localhost/my-app"},
+		{"remote registry.k8s.io", "registry.k8s.io/kubectl:v1.31.0", digests, true, styleRegRemote.Render(glyphRegRemote) + "registry.k8s.io/kubectl", "\U000f015f registry.k8s.io/kubectl"},
+		{"remote gcr.io", "gcr.io/distroless/static:nonroot", digests, true, styleRegRemote.Render(glyphRegRemote) + "gcr.io/distroless/static", "\U000f015f gcr.io/distroless/static"},
+		{"custom quay.io", "quay.io/coreos/etcd:v3.5.0", digests, true, styleRegRemote.Render(glyphRegRemote) + "quay.io/coreos/etcd", "\U000f015f quay.io/coreos/etcd"},
+		{"custom localhost port", "localhost:5000/my-app:dev", digests, true, styleRegRemote.Render(glyphRegRemote) + "localhost:5000/my-app", "\U000f015f localhost:5000/my-app"},
+		{"custom localhost", "localhost/my-app:dev", digests, true, styleRegRemote.Render(glyphRegRemote) + "localhost/my-app", "\U000f015f localhost/my-app"},
+	}
+
+	if gotColor, wantColor := styleRegRemote.GetForeground(), lipgloss.Color("#FFFFFF"); !reflect.DeepEqual(gotColor, wantColor) {
+		t.Errorf("styleRegRemote.GetForeground() = %v, want %v", gotColor, wantColor)
 	}
 
 	for _, tc := range cases {
