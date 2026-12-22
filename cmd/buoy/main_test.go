@@ -163,7 +163,7 @@ func TestCheckSubcommandTableAndJSON(t *testing.T) {
 		t.Fatalf("check Execute() error = %v", err)
 	}
 	tableOut := tableBuf.String()
-	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "3 days ago", "Major", "redis", "130MB", "45 minutes ago", "Up to date", "Total: 2 images · 1.23GB on disk"} {
+	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "3 days ago", "Major", "redis", "130MB", "45 minutes ago", "Up to date", "2 images · 1.23GB on disk"} {
 		if !strings.Contains(tableOut, want) {
 			t.Errorf("check table output missing %q:\n%s", want, tableOut)
 		}
@@ -334,7 +334,7 @@ func TestCheckSubcommandSharedHashesAndTotals(t *testing.T) {
 		"245MB",
 		"╮",
 		"╯",
-		"Total: 3 images (2 unique) · 253MB on disk (245MB shared across 1 image IDs)",
+		"3 images (2 unique) · 253MB on disk (245MB shared across 1 image IDs)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("check output missing %q:\n%s", want, out)

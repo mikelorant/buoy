@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	glyphUpToDate = "\uf058 " // Nerd Font check-circle
-	glyphUnknown  = "\uf059 " // Nerd Font question-circle
-	glyphUpdate   = "\uf0aa " // Nerd Font arrow-circle-up
+	glyphUpToDate = "\uf058 "     // Nerd Font check-circle
+	glyphUnknown  = "\uf059 "     // Nerd Font question-circle
+	glyphUpdate   = "\uf0aa "     // Nerd Font arrow-circle-up
+	glyphDigest   = "\U000f0450 " // Nerd Font nf-md-refresh
 
 	glyphRegLocal  = "\U000f07c0 " // Nerd Font nf-md-desktop_classic
 	glyphRegGitHub = "\U000f02a4 " // Nerd Font nf-md-github
@@ -44,7 +45,9 @@ func StatusGlyph(kind semver.UpdateKind, icons bool) string {
 		return glyphUpToDate
 	case semver.UpdateSkipped, semver.UpdateError:
 		return glyphUnknown
-	case semver.UpdateDigest, semver.UpdatePatch, semver.UpdateMinor, semver.UpdateMajor:
+	case semver.UpdateDigest:
+		return glyphDigest
+	case semver.UpdatePatch, semver.UpdateMinor, semver.UpdateMajor:
 		return glyphUpdate
 	default:
 		return glyphUnknown

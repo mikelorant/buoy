@@ -288,7 +288,7 @@ func TestStatusFormatting(t *testing.T) {
 		{semver.UpdatePatch, glyphUpdate, "Patch", true},
 		{semver.UpdateMinor, glyphUpdate, "Minor", true},
 		{semver.UpdateMajor, glyphUpdate, "Major", true},
-		{semver.UpdateDigest, glyphUpdate, "New digest", true},
+		{semver.UpdateDigest, glyphDigest, "New digest", true},
 		{semver.UpdateSkipped, glyphUnknown, "Skipped", false},
 		{semver.UpdateError, glyphUnknown, "Error", false},
 	}
@@ -449,7 +449,7 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	}
 
 	scanView := m.View().Content
-	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking...", "Total: 2 images · 320MB on disk"} {
+	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking...", "2 images · 320MB on disk"} {
 		if !strings.Contains(scanView, want) {
 			t.Errorf("scanning view missing %q:\n%s", want, scanView)
 		}
@@ -457,15 +457,18 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	assertHeaderOrder(t, scanView, []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS"})
 
 	plainScanView := stripANSI(scanView)
+	if strings.Contains(plainScanView, "What will change") {
+		t.Errorf("scanning view unexpectedly contains detail box:\n%s", plainScanView)
+	}
 	idxTable := strings.Index(plainScanView, "╭")
-	idxDetail := strings.Index(plainScanView, "What will change")
+	idxTotal := strings.Index(plainScanView, "2 images · 320MB on disk")
 	idxChecking := strings.Index(plainScanView, "Checking local images... (0/2)")
 	idxHelp := strings.Index(plainScanView, "[↑/↓ j/k] move")
-	if idxTable < 0 || idxDetail < 0 || idxChecking < 0 || idxHelp < 0 {
-		t.Fatalf("scanning view missing expected sections (table=%d detail=%d checking=%d help=%d):\n%s", idxTable, idxDetail, idxChecking, idxHelp, plainScanView)
+	if idxTable < 0 || idxTotal < 0 || idxChecking < 0 || idxHelp < 0 {
+		t.Fatalf("scanning view missing expected sections (table=%d total=%d checking=%d help=%d):\n%s", idxTable, idxTotal, idxChecking, idxHelp, plainScanView)
 	}
-	if !(idxTable < idxDetail && idxDetail < idxChecking && idxChecking < idxHelp) {
-		t.Errorf("scanning view sections out of order (table=%d, detail=%d, checking=%d, help=%d):\n%s", idxTable, idxDetail, idxChecking, idxHelp, plainScanView)
+	if !(idxTable < idxTotal && idxTotal < idxChecking && idxChecking < idxHelp) {
+		t.Errorf("scanning view sections out of order (table=%d, total=%d, checking=%d, help=%d):\n%s", idxTable, idxTotal, idxChecking, idxHelp, plainScanView)
 	}
 
 	// Cannot select row while still checking.
@@ -530,6 +533,12 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 		t.Fatalf("expected cursor=1 and selected[1]=true preserved across scanDoneMsg, got cursor=%d selected=%v", m.cursor, m.selected)
 	}
 	plainReadyView := stripANSI(m.View().Content)
+	if strings.Contains(plainReadyView, "What will change") {
+		t.Errorf("ready view unexpectedly contains detail box:\n%s", plainReadyView)
+	}
+	if !strings.Contains(plainReadyView, "2 images · 320MB on disk") {
+		t.Errorf("ready view missing bottom summary:\n%s", plainReadyView)
+	}
 	idxReadyTable := strings.Index(plainReadyView, "╭")
 	if idxReadyTable < 0 {
 		t.Fatalf("ready view missing table:\n%s", plainReadyView)
@@ -766,138 +775,97 @@ func TestPullFailureReportedPerRow(t *testing.T) {
 	}
 }
 
-func TestDetailPanelContents(t *testing.T) {
+func TestPolishSubtitleSummaryAndNoDetailPanel(t *testing.T) {
 	m := NewModel(context.Background(), Options{
 		Runtime: &fakeRuntime{kind: runtime.KindDocker},
 		Checker: &fakeChecker{},
-		Icons:   false,
+		Icons:   true,
 	})
 	m.state = stateReady
 	m.rows = []Row{
-		{Result: registry.CheckResult{
-			Reference:     "nextcloud:25.0.13-apache",
-			CurrentTag:    "25.0.13-apache",
-			LatestTag:     "31.0.0-apache",
-			NewReference:  "nextcloud:31.0.0-apache",
-			CurrentDigest: "sha256:abc12340000",
-			RemoteDigest:  "sha256:def56780000",
-			Kind:          semver.UpdateMajor,
-		}},
-		{Result: registry.CheckResult{
-			Reference: "broken:1.0.0",
-			Kind:      semver.UpdateError,
-			Err:       errors.New("401 unauthorized"),
-		}},
-	}
-
-	view0 := m.View().Content
-	if !strings.Contains(view0, "What will change") ||
-		!strings.Contains(view0, "nextcloud:25.0.13-apache -> nextcloud:31.0.0-apache") ||
-		!strings.Contains(view0, "sha256:abc1234 -> sha256:def5678") {
-		t.Fatalf("detail panel missing expected upgrade info:\n%s", view0)
-	}
-
-	next, _ := m.Update(keyRune('j'))
-	m = next.(Model)
-	view1 := m.View().Content
-	if !strings.Contains(view1, "401 unauthorized") {
-		t.Fatalf("detail panel missing error reason:\n%s", view1)
-	}
-}
-
-func TestDetailPanelFixedHeight(t *testing.T) {
-	longErr := strings.Repeat("registry error detail segment; ", 10)
-	rows := []Row{
 		{
-			Image: runtime.LocalImage{Reference: "checking-app:1.0.0"},
-			Result: registry.CheckResult{
-				Reference:  "checking-app:1.0.0",
-				CurrentTag: "1.0.0",
+			Image: runtime.LocalImage{
+				ID:        "sha256:aaa111",
+				Reference: "nextcloud:25.0.13-apache",
+				Tag:       "25.0.13-apache",
+				Size:      "1.1GB",
 			},
-			Checking: true,
-		},
-		{
-			Image: runtime.LocalImage{Reference: "redis:7.2.4"},
 			Result: registry.CheckResult{
-				Reference:  "redis:7.2.4",
-				CurrentTag: "7.2.4",
-				LatestTag:  "7.2.4",
-				Kind:       semver.UpdateNone,
+				Reference:     "nextcloud:25.0.13-apache",
+				CurrentTag:    "25.0.13-apache",
+				LatestTag:     "31.0.0-apache",
+				NewReference:  "nextcloud:31.0.0-apache",
+				CurrentDigest: "sha256:abc12340000",
+				RemoteDigest:  "sha256:def56780000",
+				Kind:          semver.UpdateMajor,
 			},
 		},
 		{
-			Image: runtime.LocalImage{Reference: "alpine:3.20"},
-			Result: registry.CheckResult{
-				Reference:     "alpine:3.20",
-				CurrentTag:    "3.20",
-				LatestTag:     "3.20",
-				CurrentDigest: "sha256:1111111aaaa",
-				Kind:          semver.UpdateNone,
+			Image: runtime.LocalImage{
+				ID:        "sha256:bbb222",
+				Reference: "alpine:latest",
+				Tag:       "latest",
+				Size:      "10MB",
 			},
-		},
-		{
-			Image: runtime.LocalImage{ID: "sha256:shared1234", Reference: "nginx:1.24.0"},
 			Result: registry.CheckResult{
-				Reference:     "nginx:1.24.0",
-				CurrentTag:    "1.24.0",
-				LatestTag:     "1.24.1",
-				NewReference:  "nginx:1.24.1",
-				CurrentDigest: "sha256:2222222bbbb",
-				RemoteDigest:  "sha256:3333333cccc",
-				Kind:          semver.UpdatePatch,
-			},
-		},
-		{
-			Image: runtime.LocalImage{ID: "sha256:shared1234", Reference: "nginx-copy:1.24.0"},
-			Result: registry.CheckResult{
-				Reference:  "nginx-copy:1.24.0",
-				CurrentTag: "1.24.0",
-				Kind:       semver.UpdateSkipped,
-			},
-		},
-		{
-			Image: runtime.LocalImage{Reference: "broken:1.0.0"},
-			Result: registry.CheckResult{
-				Reference: "broken:1.0.0",
-				Kind:      semver.UpdateError,
-				Err:       errors.New(longErr),
+				Reference:     "alpine:latest",
+				CurrentTag:    "latest",
+				LatestTag:     "latest",
+				NewReference:  "alpine:latest",
+				CurrentDigest: "sha256:11111110000",
+				RemoteDigest:  "sha256:22222220000",
+				Kind:          semver.UpdateDigest,
 			},
 		},
 	}
 
-	m := NewModel(context.Background(), Options{
-		Runtime: &fakeRuntime{kind: runtime.KindDocker},
-		Checker: &fakeChecker{},
-		Icons:   false,
-	})
-	m.state = stateReady
-	m.width = 80
-	m.rows = rows
+	view := m.View().Content
+	plain := stripANSI(view)
 
-	const wantNewlines = 5 // top border + 4 content lines (header + 3 body) + bottom border
-	names := []string{
-		"Checking",
-		"UpdateNone without digest",
-		"UpdateNone with digest",
-		"UpdatePatch with digest and Shared ID",
-		"UpdateSkipped",
-		"UpdateError with long message",
+	if strings.Contains(plain, "What will change") {
+		t.Errorf("ready view unexpectedly contains detail box:\n%s", plain)
+	}
+	if strings.Contains(plain, "Total:") {
+		t.Errorf("ready view unexpectedly contains 'Total:' prefix:\n%s", plain)
+	}
+	if !strings.Contains(plain, "2 images · 1.11GB on disk") {
+		t.Errorf("ready view missing bottom summary:\n%s", plain)
+	}
+	if !strings.Contains(plain, glyphDigest+"New digest") {
+		t.Errorf("ready view missing nf-md-refresh digest glyph:\n%s", plain)
 	}
 
-	for i, name := range names {
-		m.cursor = i
-		rendered := m.renderDetailPanel()
-		if got := strings.Count(rendered, "\n"); got != wantNewlines {
-			t.Errorf("%s: newline count = %d, want %d\n%s", name, got, wantNewlines, rendered)
-		}
-		for lineIdx, line := range strings.Split(stripANSI(rendered), "\n") {
-			if w := lipgloss.Width(line); w > m.width {
-				t.Errorf("%s: line %d width = %d exceeds terminal width %d: %q", name, lineIdx, w, m.width, line)
-			}
-		}
-		if i == len(names)-1 && !strings.Contains(stripANSI(rendered), "…") {
-			t.Errorf("%s: expected long error line to be truncated with '…':\n%s", name, rendered)
-		}
+	// Verify header subtitle and bottom summary use white foreground (colorWhite / ANSI 37) rather than gray (ANSI 90).
+	wantSub := styleSubtitle.Render(" · docker · 2 images · 2 updates available")
+	if !strings.Contains(view, wantSub) {
+		t.Errorf("header subtitle not rendered with white styleSubtitle %q:\n%s", wantSub, view)
+	}
+	wantSummary := styleSubtitle.Render("2 images · 1.11GB on disk")
+	if !strings.Contains(view, wantSummary) {
+		t.Errorf("bottom summary not rendered with white styleSubtitle %q:\n%s", wantSummary, view)
+	}
+	if gotFG := styleSubtitle.GetForeground(); gotFG != colorWhite {
+		t.Errorf("styleSubtitle foreground = %v, want colorWhite (%v)", gotFG, colorWhite)
+	}
+	if strings.Contains(wantSub, "\x1b[90m") || strings.Contains(wantSummary, "\x1b[90m") {
+		t.Errorf("subtitle or summary unexpectedly contains gray ANSI 90: sub=%q summary=%q", wantSub, wantSummary)
+	}
+
+	// Verify ready layout order: table -> bottom summary -> help line (with banner in between when set).
+	idxTableEnd := strings.LastIndex(plain, "╯")
+	idxSummary := strings.Index(plain, "2 images · 1.11GB on disk")
+	idxHelp := strings.Index(plain, "[↑/↓ j/k] move")
+	if !(idxTableEnd >= 0 && idxTableEnd < idxSummary && idxSummary < idxHelp) {
+		t.Errorf("ready view sections out of order (tableEnd=%d, summary=%d, help=%d):\n%s", idxTableEnd, idxSummary, idxHelp, plain)
+	}
+
+	m.banner = "No updates available."
+	plainWithBanner := stripANSI(m.View().Content)
+	idxSummaryB := strings.Index(plainWithBanner, "2 images · 1.11GB on disk")
+	idxBannerB := strings.Index(plainWithBanner, "No updates available.")
+	idxHelpB := strings.Index(plainWithBanner, "[↑/↓ j/k] move")
+	if !(idxSummaryB >= 0 && idxSummaryB < idxBannerB && idxBannerB < idxHelpB) {
+		t.Errorf("ready view with banner out of order (summary=%d, banner=%d, help=%d):\n%s", idxSummaryB, idxBannerB, idxHelpB, plainWithBanner)
 	}
 }
 
@@ -937,10 +905,13 @@ func TestRenderTable(t *testing.T) {
 	}
 
 	out := RenderTableAt(entries, true, now)
-	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "45 minutes ago", "130MB", "2 weeks ago", "latest", "@2222222", "Up to date", "╭", "╯", "Total: 3 images · 1.23GB on disk"} {
+	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "nextcloud", "31.0.0-apache", "1.1GB", "45 minutes ago", "130MB", "2 weeks ago", "latest", "@2222222", glyphDigest + "New digest", "Up to date", "╭", "╯", "3 images · 1.23GB on disk"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("RenderTableAt output missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "Total:") {
+		t.Errorf("RenderTableAt output unexpectedly contains 'Total:':\n%s", out)
 	}
 	assertHeaderOrder(t, out, []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS"})
 	if strings.Contains(out, "TIME") {
@@ -956,7 +927,7 @@ func TestRenderTable(t *testing.T) {
 	}
 
 	outNoIcons := RenderTable(entries, false)
-	if strings.Contains(outNoIcons, glyphUpdate) || strings.Contains(outNoIcons, glyphUpToDate) {
+	if strings.Contains(outNoIcons, glyphUpdate) || strings.Contains(outNoIcons, glyphUpToDate) || strings.Contains(outNoIcons, glyphDigest) {
 		t.Errorf("RenderTable(icons=false) unexpectedly contains glyphs:\n%s", outNoIcons)
 	}
 }
@@ -1160,7 +1131,7 @@ func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
 	if sum.TotalImages != 9 || sum.UniqueImages != 7 || sum.SharedIDCount != 2 {
 		t.Fatalf("unexpected DiskSummary counts: %+v", sum)
 	}
-	wantTotal := "Total: 9 images (7 unique) · 1.28GB on disk (432MB shared across 2 image IDs)"
+	wantTotal := "9 images (7 unique) · 1.28GB on disk (432MB shared across 2 image IDs)"
 	if got := FormatBottomTotal(images); got != wantTotal {
 		t.Errorf("FormatBottomTotal = %q, want %q", got, wantTotal)
 	}
@@ -1170,11 +1141,11 @@ func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
 		{Reference: "a:1", Size: "100MB"},
 		{Reference: "b:1", Size: "200MB"},
 	}
-	if got := FormatBottomTotal(emptyIDs); got != "Total: 2 images · 300MB on disk" {
-		t.Errorf("FormatBottomTotal(emptyIDs) = %q, want %q", got, "Total: 2 images · 300MB on disk")
+	if got := FormatBottomTotal(emptyIDs); got != "2 images · 300MB on disk" {
+		t.Errorf("FormatBottomTotal(emptyIDs) = %q, want %q", got, "2 images · 300MB on disk")
 	}
 
-	// Detail panel displays Shared ID when highlighted image shares ID.
+	// Header and bottom summary reflect deduplicated unique count without detail panel.
 	m := NewModel(context.Background(), Options{Runtime: &fakeRuntime{}, Checker: &fakeChecker{}})
 	m.state = stateReady
 	m.rows = []Row{
@@ -1188,11 +1159,14 @@ func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
 		},
 	}
 	view := stripANSI(m.View().Content)
-	if !strings.Contains(view, "Shared ID: sha256:a1b2c3d (also tagged as org/api:v2)") {
-		t.Errorf("detail panel missing Shared ID info:\n%s", view)
+	if strings.Contains(view, "What will change") {
+		t.Errorf("ready view unexpectedly contains detail box:\n%s", view)
 	}
 	if !strings.Contains(view, "2 images (1 unique)") {
 		t.Errorf("header/bottom missing unique count:\n%s", view)
+	}
+	if !strings.Contains(view, "2 images (1 unique) · 245MB on disk (245MB shared across 1 image IDs)") {
+		t.Errorf("bottom summary missing expected shared summary:\n%s", view)
 	}
 }
 

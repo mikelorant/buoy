@@ -36,7 +36,7 @@ var (
 			Foreground(colorCyan)
 
 	styleSubtitle = lipgloss.NewStyle().
-			Foreground(colorGray)
+			Foreground(colorWhite)
 
 	styleHeader = lipgloss.NewStyle().
 			Bold(true).

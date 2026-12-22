@@ -781,8 +781,6 @@ func (m Model) renderScanning() string {
 		b.WriteString(styleSubtitle.Render(total))
 	}
 	b.WriteString("\n\n")
-	b.WriteString(m.renderDetailPanel())
-	b.WriteString("\n\n")
 	b.WriteString(fmt.Sprintf("%s %s", m.spinner.View(), progress))
 	if m.banner != "" {
 		b.WriteString("\n\n")
@@ -815,8 +813,6 @@ func (m Model) renderReady() string {
 		b.WriteString("\n")
 		b.WriteString(styleSubtitle.Render(total))
 	}
-	b.WriteString("\n\n")
-	b.WriteString(m.renderDetailPanel())
 
 	if m.banner != "" {
 		b.WriteString("\n\n")
@@ -1130,106 +1126,6 @@ func (m Model) formatPullStatus(ps pullState) string {
 	}
 }
 
-const detailPanelLines = 4 // header + 3 body lines
-
-func (m Model) renderDetailPanel() string {
-	if m.cursor < 0 || m.cursor >= len(m.rows) {
-		return ""
-	}
-	row := m.rows[m.cursor]
-	res := row.Result
-	ref := res.Reference
-	if ref == "" {
-		ref = row.Image.Reference
-	}
-
-	var lines []string
-	lines = append(lines, styleHeader.Render("What will change"))
-
-	if row.Checking {
-		lines = append(lines, fmt.Sprintf("Checking %s against remote registry...", ref))
-	} else {
-		switch res.Kind {
-		case semver.UpdatePatch, semver.UpdateMinor, semver.UpdateMajor:
-			lines = append(lines, fmt.Sprintf("Pull:   %s -> %s", res.Reference, res.NewReference))
-			if res.CurrentDigest != "" && res.RemoteDigest != "" {
-				lines = append(lines, fmt.Sprintf("Digest: sha256:%s -> sha256:%s",
-					ShortDigest(res.CurrentDigest), ShortDigest(res.RemoteDigest)))
-			} else if res.RemoteDigest != "" {
-				lines = append(lines, fmt.Sprintf("Digest: sha256:%s", ShortDigest(res.RemoteDigest)))
-			}
-		case semver.UpdateDigest:
-			lines = append(lines, fmt.Sprintf("Pull:   %s -> %s", res.Reference, res.NewReference))
-			lines = append(lines, fmt.Sprintf("Digest: sha256:%s -> sha256:%s",
-				ShortDigest(res.CurrentDigest), ShortDigest(res.RemoteDigest)))
-		case semver.UpdateNone:
-			lines = append(lines, fmt.Sprintf("No update available (%s is up to date).", res.Reference))
-			if res.CurrentDigest != "" {
-				lines = append(lines, fmt.Sprintf("Digest: sha256:%s", ShortDigest(res.CurrentDigest)))
-			}
-		case semver.UpdateSkipped:
-			reason := "no local digest available to compare"
-			if strings.Contains(res.Reference, "@") {
-				reason = "reference is pinned to a digest"
-			}
-			lines = append(lines, fmt.Sprintf("Skipped: %s (%s)", res.Reference, reason))
-		case semver.UpdateError:
-			errText := "unknown error"
-			if res.Err != nil {
-				errText = res.Err.Error()
-			}
-			lines = append(lines, fmt.Sprintf("Error:  %s", errText))
-		}
-
-		if id := normalizeImageID(row.Image.ID); id != "" {
-			var others []string
-			for i, other := range m.rows {
-				if i == m.cursor {
-					continue
-				}
-				if normalizeImageID(other.Image.ID) == id {
-					otherRef := other.Result.Reference
-					if otherRef == "" {
-						otherRef = other.Image.Reference
-					}
-					if otherRef != "" {
-						others = append(others, otherRef)
-					}
-				}
-			}
-			if len(others) > 0 {
-				lines = append(lines, fmt.Sprintf("Shared ID: sha256:%s (also tagged as %s)",
-					ShortDigest(id), strings.Join(others, ", ")))
-			}
-		}
-	}
-
-	if len(lines) > detailPanelLines {
-		lines = lines[:detailPanelLines]
-	}
-	for len(lines) < detailPanelLines {
-		lines = append(lines, "")
-	}
-
-	nlReplacer := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
-	for i := 1; i < len(lines); i++ {
-		if lines[i] != "" {
-			lines[i] = nlReplacer.Replace(lines[i])
-		}
-	}
-
-	if m.width > 0 {
-		maxLineWidth := max(24, m.width-6)
-		for i := 1; i < len(lines); i++ {
-			if lines[i] != "" {
-				lines[i] = TruncateText(lines[i], maxLineWidth)
-			}
-		}
-	}
-
-	return styleBox.Render(strings.Join(lines, "\n"))
-}
-
 // DiskSummary summarizes total and deduplicated disk usage across local images.
 type DiskSummary struct {
 	TotalImages   int
@@ -1297,10 +1193,10 @@ func FormatBottomTotal(images []runtime.LocalImage) string {
 	}
 	totalStr := runtime.FormatBytes(s.TotalBytes)
 	if s.UniqueImages < s.TotalImages {
-		return fmt.Sprintf("Total: %d images (%d unique) · %s on disk (%s shared across %d image IDs)",
+		return fmt.Sprintf("%d images (%d unique) · %s on disk (%s shared across %d image IDs)",
 			s.TotalImages, s.UniqueImages, totalStr, runtime.FormatBytes(s.SharedBytes), s.SharedIDCount)
 	}
-	return fmt.Sprintf("Total: %d images · %s on disk", s.TotalImages, totalStr)
+	return fmt.Sprintf("%d images · %s on disk", s.TotalImages, totalStr)
 }
 
 func (m Model) images() []runtime.LocalImage {
