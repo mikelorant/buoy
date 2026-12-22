@@ -4,6 +4,8 @@
 
 Check local Docker or Podman container images against remote registries and pull updates interactively.
 
+![buoy demo](assets/demo.svg)
+
 ## What it does
 
 `buoy` inspects your local images and checks remote registries for:
