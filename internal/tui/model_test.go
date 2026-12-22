@@ -1198,7 +1198,7 @@ func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
 	if strings.Contains(view, "What will change") {
 		t.Errorf("ready view unexpectedly contains detail box:\n%s", view)
 	}
-	wantSharedHeader := "buoy · docker · 2 images (1 unique) · 1 updates · 245MB on disk (245MB shared)"
+	wantSharedHeader := "buoy · docker · 2 images · 1 unique · 1 updates · 245MB on disk · 245MB shared"
 	if !strings.Contains(view, wantSharedHeader) {
 		t.Errorf("header missing expected shared summary %q:\n%s", wantSharedHeader, view)
 	}

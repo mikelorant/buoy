@@ -763,7 +763,7 @@ func (m Model) renderHeader() string {
 	case s.TotalImages == 0:
 		summaryText = fmt.Sprintf(" · %s · 0 images · %d updates", rtKind, updates)
 	case s.UniqueImages < s.TotalImages:
-		summaryText = fmt.Sprintf(" · %s · %d images (%d unique) · %d updates · %s on disk (%s shared)",
+		summaryText = fmt.Sprintf(" · %s · %d images · %d unique · %d updates · %s on disk · %s shared",
 			rtKind, s.TotalImages, s.UniqueImages, updates,
 			runtime.FormatBytes(s.TotalBytes), runtime.FormatBytes(s.SharedBytes))
 	default:
