@@ -528,6 +528,57 @@ func TestCheckOneLocalSemverImageIsSkipped(t *testing.T) {
 	}
 }
 
+func TestCheckOnePodmanLocalhostIsSkipped(t *testing.T) {
+	t.Run("localhost/ image with repo digests is skipped without contacting fetcher", func(t *testing.T) {
+		fetcher := &fakeFetcher{}
+
+		got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+			Reference:   "localhost/buoy:latest",
+			RepoDigests: []string{"localhost/buoy@" + digestOld},
+		})
+
+		if got.Err != nil {
+			t.Fatalf("unexpected error: %v", got.Err)
+		}
+		if got.Kind != semver.UpdateSkipped {
+			t.Errorf("Kind = %v, want %v", got.Kind, semver.UpdateSkipped)
+		}
+		if got.CurrentTag != "latest" || got.LatestTag != "latest" {
+			t.Errorf("CurrentTag/LatestTag = %q/%q, want latest/latest", got.CurrentTag, got.LatestTag)
+		}
+		if len(fetcher.listCalls)+len(fetcher.headCalls) != 0 {
+			t.Errorf("registry was contacted for Podman localhost/ image: list=%d head=%d", len(fetcher.listCalls), len(fetcher.headCalls))
+		}
+	})
+
+	t.Run("localhost with port remains a remote registry", func(t *testing.T) {
+		fetcher := &fakeFetcher{
+			tags: map[string][]string{"localhost:5000/app": {"1.0.0", "1.0.1"}},
+			digests: map[string]string{
+				"localhost:5000/app:1.0.1": digestNew,
+			},
+		}
+
+		got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+			Reference:   "localhost:5000/app:1.0.0",
+			RepoDigests: []string{"localhost:5000/app@" + digestOld},
+		})
+
+		if got.Err != nil {
+			t.Fatalf("unexpected error: %v", got.Err)
+		}
+		if got.Kind != semver.UpdatePatch {
+			t.Errorf("Kind = %v, want %v", got.Kind, semver.UpdatePatch)
+		}
+		if got.LatestTag != "1.0.1" {
+			t.Errorf("LatestTag = %q, want 1.0.1", got.LatestTag)
+		}
+		if len(fetcher.listCalls) != 1 || len(fetcher.headCalls) != 1 {
+			t.Errorf("fetcher calls = (list=%d, head=%d), want (1, 1)", len(fetcher.listCalls), len(fetcher.headCalls))
+		}
+	})
+}
+
 func TestCheckOneRegistryNotFoundOrUnauthorizedIsSkipped(t *testing.T) {
 	tests := []struct {
 		name      string

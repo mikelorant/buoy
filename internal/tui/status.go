@@ -126,7 +126,7 @@ func FormatImageDisplay(ref string, repoDigests []string, icons bool) string {
 	if !icons || name == "" {
 		return name
 	}
-	if len(repoDigests) == 0 {
+	if len(repoDigests) == 0 || strings.HasPrefix(name, "localhost/") {
 		return styleRegLocal.Render(glyphRegLocal) + strings.TrimPrefix(name, "localhost/")
 	}
 

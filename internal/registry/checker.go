@@ -129,6 +129,12 @@ func (c *Checker) check(ctx context.Context, input ImageInput, localRefs map[str
 
 	result.CurrentTag = ref.Identifier()
 	result.LatestTag = result.CurrentTag
+	if strings.HasPrefix(input.Reference, "localhost/") {
+		// Podman assigns localhost/<name>@sha256:... RepoDigests to locally
+		// built images; they have no remote registry to check against.
+		result.Kind = semver.UpdateSkipped
+		return
+	}
 	digests := localDigests(ref.Context(), input.RepoDigests)
 	if len(digests) == 0 {
 		// Without a local repo digest (for example locally built images),

@@ -301,7 +301,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.confirmTargets = nil
 		m.rows = make([]Row, len(images))
 		for i, img := range images {
-			if len(img.RepoDigests) == 0 {
+			if len(img.RepoDigests) == 0 || strings.HasPrefix(img.Reference, "localhost/") {
 				m.rows[i] = Row{
 					Image: img,
 					Result: registry.CheckResult{

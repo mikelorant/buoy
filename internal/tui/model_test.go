@@ -1794,7 +1794,7 @@ func TestFormatImageDisplay(t *testing.T) {
 		{"remote gcr.io", "gcr.io/distroless/static:nonroot", digests, true, styleRegRemote.Render(glyphRegRemote) + "gcr.io/distroless/static", "\U000f015f gcr.io/distroless/static"},
 		{"custom quay.io", "quay.io/coreos/etcd:v3.5.0", digests, true, styleRegRemote.Render(glyphRegRemote) + "quay.io/coreos/etcd", "\U000f015f quay.io/coreos/etcd"},
 		{"custom localhost port", "localhost:5000/my-app:dev", digests, true, styleRegRemote.Render(glyphRegRemote) + "localhost:5000/my-app", "\U000f015f localhost:5000/my-app"},
-		{"custom localhost", "localhost/my-app:dev", digests, true, styleRegRemote.Render(glyphRegRemote) + "localhost/my-app", "\U000f015f localhost/my-app"},
+		{"local localhost prefix with repoDigests", "localhost/my-app:dev", digests, true, styleRegLocal.Render(glyphRegLocal) + "my-app", glyphRegLocal + "my-app"},
 	}
 
 	if gotColor, wantColor := styleRegRemote.GetForeground(), lipgloss.Color("#FFFFFF"); !reflect.DeepEqual(gotColor, wantColor) {
@@ -2704,6 +2704,80 @@ func TestLocalImagesSkipCheckingAndScanTotal(t *testing.T) {
 		}
 		if m.rows[2].Result.Kind != semver.UpdateNone {
 			t.Errorf("rows[2] Result = %+v, want m-remote UpdateNone", m.rows[2].Result)
+		}
+	})
+	t.Run("Podman localhost/ image with RepoDigests is skipped and excluded from scanTotal", func(t *testing.T) {
+		checker := &fakeChecker{
+			results: []registry.CheckResult{
+				{
+					Reference:  "localhost:5000/my-app:dev",
+					CurrentTag: "dev",
+					LatestTag:  "dev",
+					Kind:       semver.UpdateNone,
+				},
+			},
+		}
+		images := []runtime.LocalImage{
+			{Reference: "localhost/buoy:latest", Tag: "latest", Size: "42MB", Created: now.Add(-time.Hour).Format(time.RFC3339), RepoDigests: []string{"localhost/buoy@sha256:abc"}},
+			{Reference: "localhost:5000/my-app:dev", Tag: "dev", Size: "84MB", Created: now.Add(-2 * time.Hour).Format(time.RFC3339), RepoDigests: []string{"localhost:5000/my-app@sha256:def"}},
+		}
+
+		m := NewModel(context.Background(), Options{
+			Runtime: &fakeRuntime{kind: runtime.KindPodman, images: images},
+			Checker: checker,
+			Icons:   false,
+			Now:     func() time.Time { return now },
+		})
+
+		next, cmd := m.Update(scanImagesMsg{images: images})
+		m = next.(Model)
+
+		if m.state != stateScanning {
+			t.Fatalf("state = %v, want stateScanning", m.state)
+		}
+		if m.scanTotal != 1 {
+			t.Fatalf("scanTotal = %d, want 1 (only localhost:5000 remote image)", m.scanTotal)
+		}
+		if len(m.rows) != 2 {
+			t.Fatalf("len(rows) = %d, want 2", len(m.rows))
+		}
+
+		var localRow, remoteRow Row
+		for _, r := range m.rows {
+			switch r.Image.Reference {
+			case "localhost/buoy:latest":
+				localRow = r
+			case "localhost:5000/my-app:dev":
+				remoteRow = r
+			}
+		}
+
+		if localRow.Checking {
+			t.Errorf("Podman localhost/ row Checking = true, want false")
+		}
+		wantLocalRes := registry.CheckResult{
+			Reference:  "localhost/buoy:latest",
+			CurrentTag: "latest",
+			LatestTag:  "latest",
+			Kind:       semver.UpdateSkipped,
+		}
+		if !reflect.DeepEqual(localRow.Result, wantLocalRes) {
+			t.Errorf("Podman localhost/ row Result = %+v, want %+v", localRow.Result, wantLocalRes)
+		}
+		if !remoteRow.Checking {
+			t.Errorf("localhost:5000 row Checking = false, want true")
+		}
+
+		m, _ = drainCmd(m, cmd)
+		if m.state != stateReady {
+			t.Fatalf("state = %v, want stateReady", m.state)
+		}
+		gotInputs := checker.LastInputs()
+		wantInputs := []registry.ImageInput{
+			{Reference: "localhost:5000/my-app:dev", RepoDigests: []string{"localhost:5000/my-app@sha256:def"}},
+		}
+		if !reflect.DeepEqual(gotInputs, wantInputs) {
+			t.Errorf("checker inputs = %+v, want %+v (Podman localhost/ image must be excluded)", gotInputs, wantInputs)
 		}
 	})
 }
