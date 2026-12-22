@@ -731,18 +731,23 @@ func pullProgressPercent(p runtime.PullProgress) float64 {
 func (m Model) View() tea.View {
 	var b strings.Builder
 
-	b.WriteString(m.renderHeader())
-	b.WriteString("\n\n")
+	if m.state == stateScanning {
+		header, body := m.renderScanning()
+		b.WriteString(header)
+		b.WriteString("\n\n")
+		b.WriteString(body)
+	} else {
+		b.WriteString(m.renderHeader())
+		b.WriteString("\n\n")
 
-	switch m.state {
-	case stateScanning:
-		b.WriteString(m.renderScanning())
-	case stateReady:
-		b.WriteString(m.renderReady())
-	case stateConfirm:
-		b.WriteString(m.renderConfirm())
-	case stateUpdating, stateDone:
-		b.WriteString(m.renderUpdatingOrDone())
+		switch m.state {
+		case stateReady:
+			b.WriteString(m.renderReady())
+		case stateConfirm:
+			b.WriteString(m.renderConfirm())
+		case stateUpdating, stateDone:
+			b.WriteString(m.renderUpdatingOrDone())
+		}
 	}
 
 	v := tea.NewView(b.String())
@@ -774,25 +779,36 @@ func (m Model) renderHeader() string {
 	return styleTitle.Render("buoy") + styleSubtitle.Render(summaryText)
 }
 
-func (m Model) renderScanning() string {
-	var b strings.Builder
-	progress := fmt.Sprintf("Checking local images... (%d/%d)", m.scanDone, m.scanTotal)
+func (m Model) renderScanning() (header, body string) {
 	if len(m.rows) == 0 {
+		var b strings.Builder
+		progress := fmt.Sprintf("Checking local images... (%d/%d)", m.scanDone, m.scanTotal)
 		b.WriteString(fmt.Sprintf("%s %s\n\n", m.spinner.View(), progress))
 		b.WriteString(styleHelp.Render("[q] quit"))
-		return b.String()
+		return m.renderHeader(), b.String()
 	}
 
-	b.WriteString(m.renderInteractiveTable(true))
-	b.WriteString("\n\n")
-	b.WriteString(fmt.Sprintf("%s %s", m.spinner.View(), progress))
+	tableStr := m.renderInteractiveTable(true)
+	leftHeader := m.renderHeader()
+	rightProgress := m.spinner.View() + " " + styleSubtitle.Render(fmt.Sprintf("%d/%d", m.scanDone, m.scanTotal))
+
+	firstLine, _, _ := strings.Cut(tableStr, "\n")
+	tableWidth := lipgloss.Width(firstLine)
+	gap := tableWidth - lipgloss.Width(leftHeader) - lipgloss.Width(rightProgress)
+	if gap < 1 {
+		gap = 1
+	}
+	header = leftHeader + strings.Repeat(" ", gap) + rightProgress
+
+	var b strings.Builder
+	b.WriteString(tableStr)
 	if m.banner != "" {
 		b.WriteString("\n\n")
 		b.WriteString(styleBannerWarn.Render(m.banner))
 	}
 	b.WriteString("\n\n")
 	b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [q] quit"))
-	return b.String()
+	return header, b.String()
 }
 
 func (m Model) renderReady() string {

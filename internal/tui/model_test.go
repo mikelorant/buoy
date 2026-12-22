@@ -488,19 +488,42 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	if strings.Contains(plainScanView, "What will change") {
 		t.Errorf("scanning view unexpectedly contains detail box:\n%s", plainScanView)
 	}
+	if strings.Contains(plainScanView, "Checking local images...") {
+		t.Errorf("scanning view unexpectedly renders 'Checking local images...' below table:\n%s", plainScanView)
+	}
 	if count := strings.Count(plainScanView, "320MB on disk"); count != 1 {
 		t.Errorf("scanning view disk summary count = %d, want 1 (header only, no bottom summary):\n%s", count, plainScanView)
 	}
+
+	rawScanTitle, _, _ := strings.Cut(scanView, "\n")
+	plainScanTitle := stripANSI(rawScanTitle)
+	if !strings.Contains(plainScanTitle, "buoy · docker · 2 images · 0 updates · 320MB on disk") || !strings.HasSuffix(plainScanTitle, "0/2") {
+		t.Errorf("scanning title line = %q, want summary and trailing 0/2", plainScanTitle)
+	}
+	var rawScanTableTop string
+	for _, line := range strings.Split(scanView, "\n") {
+		if strings.HasPrefix(stripANSI(line), "╭") {
+			rawScanTableTop = line
+			break
+		}
+	}
+	if rawScanTableTop == "" {
+		t.Fatalf("scanning view missing table top border:\n%s", plainScanView)
+	}
+	if lipgloss.Width(rawScanTitle) != lipgloss.Width(rawScanTableTop) {
+		t.Errorf("scanning title width = %d, want alignment with table top width %d:\ntitle: %q\ntable: %q",
+			lipgloss.Width(rawScanTitle), lipgloss.Width(rawScanTableTop), plainScanTitle, stripANSI(rawScanTableTop))
+	}
+
 	idxHeaderTotal := strings.Index(plainScanView, "buoy · docker · 2 images · 0 updates · 320MB on disk")
 	idxTable := strings.Index(plainScanView, "╭")
 	idxTableEnd := strings.LastIndex(plainScanView, "╯")
-	idxChecking := strings.Index(plainScanView, "Checking local images... (0/2)")
 	idxHelp := strings.Index(plainScanView, "[↑/↓ j/k] move")
-	if idxHeaderTotal < 0 || idxTable < 0 || idxTableEnd < 0 || idxChecking < 0 || idxHelp < 0 {
-		t.Fatalf("scanning view missing expected sections (header=%d table=%d tableEnd=%d checking=%d help=%d):\n%s", idxHeaderTotal, idxTable, idxTableEnd, idxChecking, idxHelp, plainScanView)
+	if idxHeaderTotal < 0 || idxTable < 0 || idxTableEnd < 0 || idxHelp < 0 {
+		t.Fatalf("scanning view missing expected sections (header=%d table=%d tableEnd=%d help=%d):\n%s", idxHeaderTotal, idxTable, idxTableEnd, idxHelp, plainScanView)
 	}
-	if !(idxHeaderTotal < idxTable && idxTableEnd < idxChecking && idxChecking < idxHelp) {
-		t.Errorf("scanning view sections out of order (header=%d, table=%d, tableEnd=%d, checking=%d, help=%d):\n%s", idxHeaderTotal, idxTable, idxTableEnd, idxChecking, idxHelp, plainScanView)
+	if !(idxHeaderTotal < idxTable && idxTableEnd < idxHelp) {
+		t.Errorf("scanning view sections out of order (header=%d, table=%d, tableEnd=%d, help=%d):\n%s", idxHeaderTotal, idxTable, idxTableEnd, idxHelp, plainScanView)
 	}
 
 	// Cannot select row while still checking.
@@ -530,6 +553,34 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	}
 	if m.rows[0].Image.Reference != "app:2" || m.rows[1].Image.Reference != "app:10" {
 		t.Fatalf("rows reordered unexpectedly: %v, %v", m.rows[0].Image.Reference, m.rows[1].Image.Reference)
+	}
+	midScanView := m.View().Content
+	rawMidTitle, _, _ := strings.Cut(midScanView, "\n")
+	plainMidTitle := stripANSI(rawMidTitle)
+	if !strings.Contains(plainMidTitle, "buoy · docker · 2 images · 1 updates · 320MB on disk") || !strings.HasSuffix(plainMidTitle, "1/2") {
+		t.Errorf("mid-scan title line = %q, want summary and trailing 1/2", plainMidTitle)
+	}
+	if strings.Contains(stripANSI(midScanView), "Checking local images...") {
+		t.Errorf("mid-scan view unexpectedly contains 'Checking local images...':\n%s", stripANSI(midScanView))
+	}
+	var rawMidTableTop string
+	for _, line := range strings.Split(midScanView, "\n") {
+		if strings.HasPrefix(stripANSI(line), "╭") {
+			rawMidTableTop = line
+			break
+		}
+	}
+	if lipgloss.Width(rawMidTitle) != lipgloss.Width(rawMidTableTop) {
+		t.Errorf("mid-scan title width = %d, want alignment with table top width %d", lipgloss.Width(rawMidTitle), lipgloss.Width(rawMidTableTop))
+	}
+
+	// Narrow terminal fallback: when table width is narrower than leftHeader + 1 + rightProgress, keep at least 1 space gap.
+	narrowModel := m
+	narrowModel.width = 40
+	rawNarrowTitle, _, _ := strings.Cut(narrowModel.View().Content, "\n")
+	plainNarrowTitle := stripANSI(rawNarrowTitle)
+	if !strings.Contains(plainNarrowTitle, "320MB on disk ") || !strings.HasSuffix(plainNarrowTitle, "1/2") {
+		t.Errorf("narrow scanning title line = %q, expected non-overlapping 1-space gap before spinner and 1/2", plainNarrowTitle)
 	}
 
 	// Can navigate and select row 1 while row 0 is still checking!
@@ -565,6 +616,13 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 		t.Fatalf("expected cursor=1 and selected[1]=true preserved across scanDoneMsg, got cursor=%d selected=%v", m.cursor, m.selected)
 	}
 	plainReadyView := stripANSI(m.View().Content)
+	plainReadyTitle, _, _ := strings.Cut(plainReadyView, "\n")
+	if strings.Contains(plainReadyTitle, "2/2") {
+		t.Errorf("ready title line unexpectedly contains scan count 2/2: %q", plainReadyTitle)
+	}
+	if plainReadyTitle != "buoy · docker · 2 images · 1 updates · 320MB on disk" {
+		t.Errorf("ready title line = %q, want %q", plainReadyTitle, "buoy · docker · 2 images · 1 updates · 320MB on disk")
+	}
 	if strings.Contains(plainReadyView, "What will change") {
 		t.Errorf("ready view unexpectedly contains detail box:\n%s", plainReadyView)
 	}
