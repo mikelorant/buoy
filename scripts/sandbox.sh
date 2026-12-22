@@ -68,9 +68,7 @@ seed() {
     docker exec "$SANDBOX_CONTAINER" podman rmi "$src"
   done
 
-  CONTAINER_HOST="$SANDBOX_HOST" podman build -t buoy:latest .
-
-  for name in committed shellshot uppy; do
+  for name in buoy committed shellshot uppy; do
     printf 'FROM scratch\nLABEL org.buoy.app=%s\n' "$name" | docker exec -i "$SANDBOX_CONTAINER" podman build -t "${name}:latest" -
   done
 }
