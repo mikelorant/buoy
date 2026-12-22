@@ -9,7 +9,7 @@ RUN CGO_ENABLED=0 go build -o /out/buoy ./cmd/buoy
 
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates podman
 COPY --from=builder /out/buoy /usr/local/bin/buoy
 
 ENTRYPOINT ["buoy"]

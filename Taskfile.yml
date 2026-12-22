@@ -131,14 +131,7 @@ tasks:
       - |
         set -eu
         if docker image inspect {{.SANDBOX_SNAPSHOT}} >/dev/null 2>&1; then
-          docker rm -f {{.SANDBOX_CONTAINER}} >/dev/null 2>&1 || true
-          docker run -d \
-            --name {{.SANDBOX_CONTAINER}} \
-            --privileged \
-            -e STORAGE_DRIVER=vfs \
-            -p 127.0.0.1:8888:8888 \
-            {{.SANDBOX_SNAPSHOT}} \
-            podman system service --time=0 tcp:0.0.0.0:8888 >/dev/null
+          SANDBOX_IMAGE={{.SANDBOX_SNAPSHOT}} docker compose up -d --force-recreate podman
           i=0
           until CONTAINER_HOST={{.SANDBOX_HOST}} podman info >/dev/null 2>&1; do
             i=$((i + 1))
