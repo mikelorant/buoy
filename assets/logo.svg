@@ -75,13 +75,6 @@
     </clipPath>
   </defs>
 
-  <!-- 1. BACK CENTER SUPPORT POST -->
-  <g id="back-center-post">
-    <path d="M 498 318 L 526 318 L 526 398 L 498 398 Z"
-          fill="#d94400" stroke="#060c14" stroke-width="10" stroke-linejoin="round" />
-    <path d="M 503 322 L 513 322 L 513 394 L 503 394 Z" fill="#ff7a18" />
-  </g>
-
   <!-- 2. BLUE SHIPPING CONTAINER -->
   <g id="shipping-container">
     <!-- Front-left corrugated face -->
@@ -261,58 +254,102 @@
 
   <!-- 4. FOUR ORANGE TUBULAR STRUTS -->
   <g id="tubular-struts">
-    <!-- Strut Sockets on Lifebuoy -->
-    <ellipse cx="212" cy="650" rx="23" ry="13" fill="#060c14" />
-    <ellipse cx="804" cy="650" rx="23" ry="13" fill="#060c14" />
-    <ellipse cx="347" cy="728" rx="26" ry="14" fill="#060c14" />
-    <ellipse cx="677" cy="728" rx="26" ry="14" fill="#060c14" />
+    <!-- Strut Collar Mounts (Back Halves Behind Struts) -->
+    <g id="strut-mounts-back">
+      <!-- Back-Left Mount (212, 650) -->
+      <ellipse cx="212" cy="650" rx="44" ry="22" fill="#060c14" />
+      <ellipse cx="212" cy="649" rx="36" ry="16" fill="#ff6600" />
+      <ellipse cx="212" cy="648" rx="32" ry="13" fill="#ff7315" />
+      <ellipse cx="212" cy="647" rx="26" ry="9.5" fill="#060c14" />
+
+      <!-- Back-Right Mount (812, 650) -->
+      <ellipse cx="812" cy="650" rx="44" ry="22" fill="#060c14" />
+      <ellipse cx="812" cy="649" rx="36" ry="16" fill="#ff6600" />
+      <ellipse cx="812" cy="648" rx="32" ry="13" fill="#ff7315" />
+      <ellipse cx="812" cy="647" rx="26" ry="9.5" fill="#060c14" />
+
+      <!-- Front-Left Mount (347, 728) -->
+      <ellipse cx="347" cy="728" rx="46" ry="24" fill="#060c14" />
+      <ellipse cx="347" cy="727" rx="38" ry="18" fill="#ff6600" />
+      <ellipse cx="347" cy="726" rx="33.5" ry="14.5" fill="#ff7315" />
+      <ellipse cx="347" cy="725" rx="26" ry="11" fill="#060c14" />
+
+      <!-- Front-Right Mount (677, 728) -->
+      <ellipse cx="677" cy="728" rx="46" ry="24" fill="#060c14" />
+      <ellipse cx="677" cy="727" rx="38" ry="18" fill="#ff6600" />
+      <ellipse cx="677" cy="726" rx="33.5" ry="14.5" fill="#ff7315" />
+      <ellipse cx="677" cy="725" rx="26" ry="11" fill="#060c14" />
+    </g>
 
     <!-- Back-Left Strut -->
     <g id="strut-back-left">
-      <path d="M 212 648 L 212 412 C 212 366, 240 346, 290 334 L 468 298"
-            fill="none" stroke="#060c14" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 212 648 L 212 412 C 212 366, 240 346, 290 334 L 468 298"
-            fill="none" stroke="#ff6600" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 204 644 L 204 412 C 204 371, 230 353, 278 341 L 456 305"
-            fill="none" stroke="#ffa23a" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 220 644 L 220 414 C 220 375, 244 358, 292 346 L 468 310"
-            fill="none" stroke="#c83800" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 212 639 L 212 412 C 212 366, 240 346, 290 334 L 468 298"
+            fill="none" stroke="#060c14" stroke-width="50" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 212 639 L 212 412 C 212 366, 240 346, 290 334 L 468 298"
+            fill="none" stroke="#ff6600" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 203 635 L 203 412 C 203 360, 234 338, 287 325 L 465 289"
+            fill="none" stroke="#ffa23a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 222 635 L 222 414 C 222 374, 246 355, 293 344 L 471 308"
+            fill="none" stroke="#c83800" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
     </g>
 
     <!-- Back-Right Strut -->
     <g id="strut-back-right">
-      <path d="M 804 648 L 804 412 C 804 366, 776 346, 726 334 L 556 298"
-            fill="none" stroke="#060c14" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 804 648 L 804 412 C 804 366, 776 346, 726 334 L 556 298"
-            fill="none" stroke="#ff6600" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 796 644 L 796 412 C 796 371, 770 353, 722 341 L 558 306"
-            fill="none" stroke="#ffa23a" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 812 644 L 812 414 C 812 375, 788 358, 740 346 L 566 310"
-            fill="none" stroke="#c83800" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 812 639 L 812 412 C 812 366, 784 346, 734 334 L 556 298"
+            fill="none" stroke="#060c14" stroke-width="50" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 812 639 L 812 412 C 812 366, 784 346, 734 334 L 556 298"
+            fill="none" stroke="#ff6600" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 803 635 L 803 412 C 803 372, 777 352, 736 326 L 558 290"
+            fill="none" stroke="#ffa23a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 822 635 L 822 414 C 822 374, 796 354, 744 342 L 566 308"
+            fill="none" stroke="#c83800" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
     </g>
 
     <!-- Front-Left Strut -->
     <g id="strut-front-left">
-      <path d="M 347 724 L 347 416 C 347 372, 368 352, 408 334 L 472 304"
+      <path d="M 347 717 L 347 416 C 347 372, 368 352, 408 334 L 472 304"
             fill="none" stroke="#060c14" stroke-width="50" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 347 724 L 347 416 C 347 372, 368 352, 408 334 L 472 304"
+      <path d="M 347 717 L 347 416 C 347 372, 368 352, 408 334 L 472 304"
             fill="none" stroke="#ff6600" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 338 720 L 338 416 C 338 378, 357 360, 396 342 L 460 312"
+      <path d="M 338 713 L 338 416 C 338 378, 357 360, 396 342 L 460 312"
             fill="none" stroke="#ffa23a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 357 720 L 357 418 C 357 382, 375 366, 412 349 L 474 318"
+      <path d="M 357 713 L 357 418 C 357 382, 375 366, 412 349 L 474 318"
             fill="none" stroke="#c83800" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
     </g>
 
     <!-- Front-Right Strut -->
     <g id="strut-front-right">
-      <path d="M 677 724 L 677 416 C 677 372, 656 352, 616 334 L 552 304"
+      <path d="M 677 717 L 677 416 C 677 372, 656 352, 616 334 L 552 304"
             fill="none" stroke="#060c14" stroke-width="50" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 677 724 L 677 416 C 677 372, 656 352, 616 334 L 552 304"
+      <path d="M 677 717 L 677 416 C 677 372, 656 352, 616 334 L 552 304"
             fill="none" stroke="#ff6600" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 668 720 L 668 416 C 668 378, 649 360, 610 342 L 548 312"
+      <path d="M 668 713 L 668 416 C 668 378, 649 360, 610 342 L 548 312"
             fill="none" stroke="#ffa23a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
-      <path d="M 687 720 L 687 418 C 687 382, 669 366, 632 349 L 566 318"
+      <path d="M 687 713 L 687 418 C 687 382, 669 366, 632 349 L 566 318"
             fill="none" stroke="#c83800" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+
+    <!-- Strut Collar Mounts (Front Rims Wrapping Around Strut Bases) -->
+    <g id="strut-mounts-front">
+      <!-- Back-Left Front Collar Rim -->
+      <path d="M 168 650 A 44 22 0 0 0 256 650 L 248 649 A 36 16 0 0 1 176 649 Z" fill="#060c14" />
+      <path d="M 176 649 A 36 16 0 0 0 248 649 L 238 647 A 26 9.5 0 0 1 186 647 Z" fill="#ff6600" />
+      <path d="M 181 649 A 31 12.5 0 0 0 239 651" fill="none" stroke="#ff9438" stroke-width="3.2" stroke-linecap="round" />
+
+      <!-- Back-Right Front Collar Rim -->
+      <path d="M 768 650 A 44 22 0 0 0 856 650 L 848 649 A 36 16 0 0 1 776 649 Z" fill="#060c14" />
+      <path d="M 776 649 A 36 16 0 0 0 848 649 L 838 647 A 26 9.5 0 0 1 786 647 Z" fill="#ff6600" />
+      <path d="M 781 649 A 31 12.5 0 0 0 839 651" fill="none" stroke="#ff9438" stroke-width="3.2" stroke-linecap="round" />
+
+      <!-- Front-Left Front Collar Rim -->
+      <path d="M 301 728 A 46 24 0 0 0 393 728 L 385 727 A 38 18 0 0 1 309 727 Z" fill="#060c14" />
+      <path d="M 309 727 A 38 18 0 0 0 385 727 L 373 725 A 26 11 0 0 1 321 725 Z" fill="#ff6600" />
+      <path d="M 315 728 A 32 14 0 0 0 376 730" fill="none" stroke="#ff983c" stroke-width="3.6" stroke-linecap="round" />
+
+      <!-- Front-Right Front Collar Rim -->
+      <path d="M 631 728 A 46 24 0 0 0 723 728 L 715 727 A 38 18 0 0 1 639 727 Z" fill="#060c14" />
+      <path d="M 639 727 A 38 18 0 0 0 715 727 L 703 725 A 26 11 0 0 1 651 725 Z" fill="#ff6600" />
+      <path d="M 645 728 A 32 14 0 0 0 706 730" fill="none" stroke="#ff983c" stroke-width="3.6" stroke-linecap="round" />
     </g>
   </g>
 
