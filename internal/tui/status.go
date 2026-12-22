@@ -79,7 +79,9 @@ func StatusLabel(kind semver.UpdateKind) string {
 // StatusStyle returns the lipgloss style associated with kind.
 func StatusStyle(kind semver.UpdateKind) lipgloss.Style {
 	switch kind {
-	case semver.UpdateDigest, semver.UpdatePatch:
+	case semver.UpdateDigest:
+		return styleStatusWhite
+	case semver.UpdatePatch:
 		return styleStatusBlue
 	case semver.UpdateMinor:
 		return styleStatusYellow

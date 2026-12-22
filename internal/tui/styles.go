@@ -25,6 +25,7 @@ var (
 	styleStatusRed    = lipgloss.NewStyle().Foreground(colorRed)
 	styleStatusGreen  = lipgloss.NewStyle().Foreground(colorGreen)
 	styleStatusGray   = lipgloss.NewStyle().Foreground(colorGray)
+	styleStatusWhite  = lipgloss.NewStyle().Foreground(colorWhite)
 
 	styleRegDocker = lipgloss.NewStyle().Foreground(lipgloss.Color("#2496ED"))
 	styleRegAWS    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF9900"))
