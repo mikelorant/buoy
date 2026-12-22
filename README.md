@@ -1,5 +1,7 @@
 # buoy
 
+<p align="center"><img src="assets/logo.svg" alt="buoy logo" width="180" /></p>
+
 Check local Docker or Podman container images against remote registries and pull updates interactively.
 
 ## What it does
