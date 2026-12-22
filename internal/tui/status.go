@@ -17,7 +17,7 @@ const (
 	glyphUpToDate = "\uf058 "     // Nerd Font check-circle
 	glyphUnknown  = "\uf059 "     // Nerd Font question-circle
 	glyphUpdate   = "\uf0aa "     // Nerd Font arrow-circle-up
-	glyphDigest   = "\U000f0450 " // Nerd Font nf-md-refresh
+	glyphDigest   = "\U000f1377 " // Nerd Font nf-md-refresh_circle
 
 	glyphRegLocal  = "\U000f07c0 " // Nerd Font nf-md-desktop_classic
 	glyphRegGitHub = "\U000f02a4 " // Nerd Font nf-md-github

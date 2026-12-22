@@ -288,7 +288,7 @@ func TestStatusFormatting(t *testing.T) {
 		{semver.UpdatePatch, glyphUpdate, "Patch", true},
 		{semver.UpdateMinor, glyphUpdate, "Minor", true},
 		{semver.UpdateMajor, glyphUpdate, "Major", true},
-		{semver.UpdateDigest, glyphDigest, "New digest", true},
+		{semver.UpdateDigest, "\U000f1377 ", "New digest", true},
 		{semver.UpdateSkipped, glyphUnknown, "Skipped", false},
 		{semver.UpdateError, glyphUnknown, "Error", false},
 	}
@@ -870,7 +870,7 @@ func TestPolishSubtitleSummaryAndNoDetailPanel(t *testing.T) {
 		t.Errorf("ready view summary count = %d, want 1 (header only, no bottom summary):\n%s", count, plain)
 	}
 	if !strings.Contains(plain, glyphDigest+"New digest") {
-		t.Errorf("ready view missing nf-md-refresh digest glyph:\n%s", plain)
+		t.Errorf("ready view missing nf-md-refresh_circle digest glyph:\n%s", plain)
 	}
 
 	// Verify header subtitle uses white foreground (colorWhite / ANSI 37) rather than gray (ANSI 90).
