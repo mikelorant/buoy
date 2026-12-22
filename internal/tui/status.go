@@ -80,7 +80,7 @@ func StatusLabel(kind semver.UpdateKind) string {
 func StatusStyle(kind semver.UpdateKind) lipgloss.Style {
 	switch kind {
 	case semver.UpdateDigest:
-		return styleStatusWhite
+		return styleStatusCyan
 	case semver.UpdatePatch:
 		return styleStatusBlue
 	case semver.UpdateMinor:

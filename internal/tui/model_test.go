@@ -365,20 +365,20 @@ func TestFormatStatus(t *testing.T) {
 		t.Errorf("StatusLabel(UpdateSkipped) = %q, want %q", got, "Skipped")
 	}
 
-	if gotFG := StatusStyle(semver.UpdateDigest).GetForeground(); gotFG != colorWhite {
-		t.Errorf("StatusStyle(UpdateDigest) foreground = %v, want colorWhite (%v)", gotFG, colorWhite)
+	if gotFG := StatusStyle(semver.UpdateDigest).GetForeground(); gotFG != colorCyan {
+		t.Errorf("StatusStyle(UpdateDigest) foreground = %v, want colorCyan (%v)", gotFG, colorCyan)
 	}
 	if gotFG := StatusStyle(semver.UpdatePatch).GetForeground(); gotFG != colorBlue {
 		t.Errorf("StatusStyle(UpdatePatch) foreground = %v, want colorBlue (%v)", gotFG, colorBlue)
 	}
 
 	digestWithIcons := FormatStatus(semver.UpdateDigest, true)
-	wantDigest := styleStatusWhite.Render(glyphDigest + "New digest")
+	wantDigest := styleStatusCyan.Render(glyphDigest + "New digest")
 	if digestWithIcons != wantDigest {
 		t.Errorf("FormatStatus(UpdateDigest, true) = %q, want %q", digestWithIcons, wantDigest)
 	}
-	if !strings.Contains(digestWithIcons, "\x1b[37m") || strings.Contains(digestWithIcons, "\x1b[34m") {
-		t.Errorf("FormatStatus(UpdateDigest, true) = %q, want white ANSI 37 and not blue ANSI 34", digestWithIcons)
+	if !strings.Contains(digestWithIcons, "\x1b[36m") || strings.Contains(digestWithIcons, "\x1b[34m") {
+		t.Errorf("FormatStatus(UpdateDigest, true) = %q, want cyan ANSI 36 and not blue ANSI 34", digestWithIcons)
 	}
 
 	patchWithIcons := FormatStatus(semver.UpdatePatch, true)
