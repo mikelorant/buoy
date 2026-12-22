@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -311,6 +312,11 @@ func (r *cliRuntime) ListImages(ctx context.Context) ([]LocalImage, error) {
 		return nil, fmt.Errorf("parse %s images output: %w", r.bin, err)
 	}
 
+	type imageKey struct {
+		id  string
+		ref string
+	}
+	seen := make(map[imageKey]int)
 	var images []LocalImage
 	for _, rec := range records {
 		created := rec.CreatedAt
@@ -343,19 +349,35 @@ func (r *cliRuntime) ListImages(ctx context.Context) ([]LocalImage, error) {
 				continue
 			}
 			ref = normalizeRef(ref)
+			key := imageKey{id: rec.ID, ref: ref}
+			if idx, ok := seen[key]; ok {
+				images[idx].RepoDigests = mergeDigests(images[idx].RepoDigests, digests)
+				continue
+			}
 			repo, tag := splitRef(ref)
+			seen[key] = len(images)
 			images = append(images, LocalImage{
 				ID:          rec.ID,
 				Reference:   ref,
 				Repository:  repo,
 				Tag:         tag,
-				RepoDigests: digests,
+				RepoDigests: mergeDigests(nil, digests),
 				Created:     created,
 				Size:        size,
 			})
 		}
 	}
 	return images, nil
+}
+
+func mergeDigests(dst, src []string) []string {
+	for _, d := range src {
+		if d == "" || slices.Contains(dst, d) {
+			continue
+		}
+		dst = append(dst, d)
+	}
+	return dst
 }
 
 // ---------------------------------------------------------------------------

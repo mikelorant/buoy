@@ -240,6 +240,83 @@ func TestListImagesPodmanArray(t *testing.T) {
 	}
 }
 
+func TestListImagesDeduplicatesByIDAndReference(t *testing.T) {
+	t.Run("docker merges digests for duplicate ID and Reference while keeping distinct tags separate", func(t *testing.T) {
+		out := `{"CreatedAt":"2023-05-01 10:00:00 +0000 UTC","Digest":"sha256:0f95","ID":"sha256:95841b52afcc","Repository":"python","Size":"50MB","Tag":"3-alpine"}
+{"CreatedAt":"2023-05-01 10:00:00 +0000 UTC","Digest":"sha256:a0f2","ID":"sha256:95841b52afcc","Repository":"python","Size":"50MB","Tag":"3-alpine"}
+{"CreatedAt":"2023-05-01 10:00:00 +0000 UTC","Digest":"sha256:0f95","ID":"sha256:95841b52afcc","Repository":"docker.io/library/python","Size":"50MB","Tag":"3-alpine"}
+{"CreatedAt":"2023-05-02 10:00:00 +0000 UTC","Digest":"sha256:b111","ID":"sha256:other","Repository":"repo","Size":"10MB","Tag":"1.0"}
+{"CreatedAt":"2023-05-01 10:00:00 +0000 UTC","Digest":"sha256:c222","ID":"sha256:95841b52afcc","Repository":"python","Size":"50MB","Tag":"latest"}
+{"CreatedAt":"2023-05-03 10:00:00 +0000 UTC","Digest":"sha256:d333","ID":"sha256:shared","Repository":"repo","Size":"20MB","Tag":"1.0"}
+{"CreatedAt":"2023-05-03 10:00:00 +0000 UTC","Digest":"sha256:d333","ID":"sha256:shared","Repository":"repo","Size":"20MB","Tag":"latest"}
+`
+		rt, _ := newTestRuntime(KindDocker, map[string]fakeResponse{imagesCmdDocker: {out: out}})
+
+		got, err := rt.ListImages(context.Background())
+		if err != nil {
+			t.Fatalf("ListImages() error: %v", err)
+		}
+		want := []LocalImage{
+			{
+				ID: "sha256:95841b52afcc", Reference: "python:3-alpine", Repository: "python", Tag: "3-alpine",
+				RepoDigests: []string{"python@sha256:0f95", "python@sha256:a0f2"},
+				Created:     "2023-05-01 10:00:00 +0000 UTC", Size: "50MB",
+			},
+			{
+				ID: "sha256:other", Reference: "repo:1.0", Repository: "repo", Tag: "1.0",
+				RepoDigests: []string{"repo@sha256:b111"},
+				Created:     "2023-05-02 10:00:00 +0000 UTC", Size: "10MB",
+			},
+			{
+				ID: "sha256:95841b52afcc", Reference: "python:latest", Repository: "python", Tag: "latest",
+				RepoDigests: []string{"python@sha256:c222"},
+				Created:     "2023-05-01 10:00:00 +0000 UTC", Size: "50MB",
+			},
+			{
+				ID: "sha256:shared", Reference: "repo:1.0", Repository: "repo", Tag: "1.0",
+				RepoDigests: []string{"repo@sha256:d333"},
+				Created:     "2023-05-03 10:00:00 +0000 UTC", Size: "20MB",
+			},
+			{
+				ID: "sha256:shared", Reference: "repo:latest", Repository: "repo", Tag: "latest",
+				RepoDigests: []string{"repo@sha256:d333"},
+				Created:     "2023-05-03 10:00:00 +0000 UTC", Size: "20MB",
+			},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("ListImages() =\n%+v\nwant\n%+v", got, want)
+		}
+	})
+
+	t.Run("deduplicates RepoDigests within a single record and across duplicate records", func(t *testing.T) {
+		out := `[
+ {"Id":"sha256:aaa","RepoTags":["docker.io/library/repo:1.0","repo:latest"],"RepoDigests":["docker.io/library/repo@sha256:d1","repo@sha256:d1","repo@sha256:d2"],"CreatedAt":"2023-05-01T00:00:00Z","Size":1000},
+ {"Id":"sha256:aaa","RepoTags":["repo:1.0"],"RepoDigests":["repo@sha256:d2","repo@sha256:d3"],"CreatedAt":"2023-05-01T00:00:00Z","Size":1000}
+]`
+		rt, _ := newTestRuntime(KindPodman, map[string]fakeResponse{imagesCmdPodman: {out: out}})
+
+		got, err := rt.ListImages(context.Background())
+		if err != nil {
+			t.Fatalf("ListImages() error: %v", err)
+		}
+		want := []LocalImage{
+			{
+				ID: "sha256:aaa", Reference: "repo:1.0", Repository: "repo", Tag: "1.0",
+				RepoDigests: []string{"repo@sha256:d1", "repo@sha256:d2", "repo@sha256:d3"},
+				Created:     "2023-05-01T00:00:00Z", Size: "1kB",
+			},
+			{
+				ID: "sha256:aaa", Reference: "repo:latest", Repository: "repo", Tag: "latest",
+				RepoDigests: []string{"repo@sha256:d1", "repo@sha256:d2"},
+				Created:     "2023-05-01T00:00:00Z", Size: "1kB",
+			},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("ListImages() =\n%+v\nwant\n%+v", got, want)
+		}
+	})
+}
+
 func TestFormatBytes(t *testing.T) {
 	tests := []struct {
 		n    int64
