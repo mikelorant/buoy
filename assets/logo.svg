@@ -75,6 +75,13 @@
     </clipPath>
   </defs>
 
+  <!-- 1. BACK CENTER SUPPORT POST -->
+  <g id="back-center-post">
+    <path d="M 498 315 L 526 315 L 526 398 L 498 398 Z"
+          fill="#d94400" stroke="#060c14" stroke-width="10" stroke-linejoin="round" />
+    <path d="M 503 319 L 513 319 L 513 394 L 503 394 Z" fill="#ff7a18" />
+  </g>
+
   <!-- 2. BLUE SHIPPING CONTAINER -->
   <g id="shipping-container">
     <!-- Front-left corrugated face -->
