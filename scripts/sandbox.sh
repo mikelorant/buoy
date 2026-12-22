@@ -5,6 +5,23 @@ SANDBOX_HOST="${SANDBOX_HOST:-tcp://127.0.0.1:8888}"
 SANDBOX_CONTAINER="${SANDBOX_CONTAINER:-buoy-podman}"
 SANDBOX_SNAPSHOT="${SANDBOX_SNAPSHOT:-buoy-podman-seeded:latest}"
 
+wait_ready() {
+  local i=0
+  until CONTAINER_HOST="$SANDBOX_HOST" podman info >/dev/null 2>&1; do
+    i=$((i + 1))
+    if (( i >= 30 )); then
+      echo "podman sandbox did not become ready in time" >&2
+      exit 1
+    fi
+    sleep 0.5
+  done
+}
+
+up() {
+  docker compose up -d podman
+  wait_ready
+}
+
 seed() {
   for ref in \
     alpine:latest \
@@ -51,42 +68,30 @@ seed() {
   CONTAINER_HOST="$SANDBOX_HOST" podman build -t buoy:latest .
 }
 
-snapshot() {
-  docker commit "$SANDBOX_CONTAINER" "$SANDBOX_SNAPSHOT"
-}
-
 reset() {
   if docker image inspect "$SANDBOX_SNAPSHOT" >/dev/null 2>&1; then
     SANDBOX_IMAGE="$SANDBOX_SNAPSHOT" docker compose up -d --force-recreate podman
-    local i=0
-    until CONTAINER_HOST="$SANDBOX_HOST" podman info >/dev/null 2>&1; do
-      i=$((i + 1))
-      if (( i >= 30 )); then
-        echo "podman sandbox did not become ready in time" >&2
-        exit 1
-      fi
-      sleep 0.5
-    done
+    wait_ready
   else
     task sandbox:down
-    task sandbox:up
+    up
     seed
   fi
 }
 
 action="${1:-}"
 case "$action" in
+  up)
+    up
+    ;;
   seed)
     seed
-    ;;
-  snapshot)
-    snapshot
     ;;
   reset)
     reset
     ;;
   *)
-    echo "Usage: scripts/sandbox.sh <seed|snapshot|reset>" >&2
+    echo "Usage: scripts/sandbox.sh <up|seed|reset>" >&2
     exit 1
     ;;
 esac

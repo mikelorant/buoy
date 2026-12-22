@@ -47,18 +47,12 @@ tasks:
 
   sandbox:up:
     desc: Start the Podman sandbox container and wait until ready
+    env:
+      SANDBOX_HOST: '{{.SANDBOX_HOST}}'
+      SANDBOX_CONTAINER: '{{.SANDBOX_CONTAINER}}'
+      SANDBOX_SNAPSHOT: '{{.SANDBOX_SNAPSHOT}}'
     cmds:
-      - docker compose up -d podman
-      - |
-        i=0
-        until CONTAINER_HOST={{.SANDBOX_HOST}} podman info >/dev/null 2>&1; do
-          i=$((i + 1))
-          if [ "$i" -ge 30 ]; then
-            echo "podman sandbox did not become ready in time" >&2
-            exit 1
-          fi
-          sleep 0.5
-        done
+      - ./scripts/sandbox.sh up
 
   sandbox:down:
     desc: Stop and remove the Podman sandbox container
@@ -83,12 +77,8 @@ tasks:
 
   sandbox:snapshot:
     desc: Commit the seeded Podman sandbox container to a local snapshot image
-    env:
-      SANDBOX_HOST: '{{.SANDBOX_HOST}}'
-      SANDBOX_CONTAINER: '{{.SANDBOX_CONTAINER}}'
-      SANDBOX_SNAPSHOT: '{{.SANDBOX_SNAPSHOT}}'
     cmds:
-      - ./scripts/sandbox.sh snapshot
+      - docker commit {{.SANDBOX_CONTAINER}} {{.SANDBOX_SNAPSHOT}}
 
   sandbox:reset:
     desc: Reset the Podman sandbox from snapshot or re-seed if no snapshot exists
