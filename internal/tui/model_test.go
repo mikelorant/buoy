@@ -3142,3 +3142,35 @@ func TestDeleteImageFlow(t *testing.T) {
 		}
 	})
 }
+
+func TestViewDoesNotUseAltScreen(t *testing.T) {
+	states := []struct {
+		name  string
+		state viewState
+	}{
+		{name: "scanning", state: stateScanning},
+		{name: "ready", state: stateReady},
+		{name: "confirm", state: stateConfirm},
+		{name: "confirmDelete", state: stateConfirmDelete},
+		{name: "deleting", state: stateDeleting},
+		{name: "updating", state: stateUpdating},
+		{name: "done", state: stateDone},
+	}
+
+	for _, tc := range states {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewModel(context.Background(), Options{
+				Runtime: &fakeRuntime{kind: runtime.KindDocker},
+				Checker: &fakeChecker{},
+			})
+			m.state = tc.state
+			m.rows = []Row{{
+				Image:  runtime.LocalImage{ID: "sha256:1", Reference: "alpha:1.0", Repository: "alpha", Tag: "1.0", Size: "10MB"},
+				Result: registry.CheckResult{Reference: "alpha:1.0", Kind: semver.UpdateNone},
+			}}
+			if v := m.View(); v.AltScreen {
+				t.Fatalf("View().AltScreen = true in state %s, want false", tc.name)
+			}
+		})
+	}
+}

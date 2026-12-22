@@ -889,9 +889,7 @@ func (m Model) View() tea.View {
 		}
 	}
 
-	v := tea.NewView(b.String())
-	v.AltScreen = true
-	return v
+	return tea.NewView(b.String())
 }
 
 func (m Model) renderHeader() string {
