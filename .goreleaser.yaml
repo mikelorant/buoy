@@ -56,6 +56,6 @@ homebrew_casks:
     repository:
       owner: mikelorant
       name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     homepage: https://github.com/mikelorant/buoy
     description: Check local Docker or Podman container images against remote registries and pull updates interactively
