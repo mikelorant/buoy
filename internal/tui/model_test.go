@@ -14,6 +14,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/mikelorant/buoy/internal/registry"
 	"github.com/mikelorant/buoy/internal/runtime"
@@ -2254,9 +2255,27 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 		})
 
 		wantDotFrames := []string{"\ueb8a", "\U000f09de", "\uea71", "\uf111", "\uea71", "\U000f09de"}
+		for _, kind := range []semver.UpdateKind{semver.UpdateNone, semver.UpdatePatch, semver.UpdateDigest} {
+			g := StatusGlyph(kind, true)
+			if lw, aw := lipgloss.Width(g), ansi.StringWidth(g); lw != 2 || aw != 2 {
+				t.Fatalf("StatusGlyph(%v, true) = %q has widths (lipgloss=%d, ansi=%d), want (2, 2)", kind, g, lw, aw)
+			}
+		}
+
 		for i, want := range wantDotFrames {
-			if got := stripANSI(m.spinner.View()); got != want {
+			view := m.spinner.View()
+			if !strings.Contains(view, "\x1b[90m") {
+				t.Fatalf("spinner frame %d view = %q, want colorGray (\\x1b[90m)", i, view)
+			}
+			if got := stripANSI(view); got != want {
 				t.Fatalf("spinner frame %d = %q, want %q", i, got, want)
+			}
+			if lw, aw := lipgloss.Width(view), ansi.StringWidth(view); lw != 1 || aw != 1 {
+				t.Fatalf("spinner frame %d widths = (lipgloss=%d, ansi=%d), want (1, 1)", i, lw, aw)
+			}
+			prefix := view + styleStatusGray.Render(" ")
+			if lw, aw := lipgloss.Width(prefix), ansi.StringWidth(prefix); lw != 2 || aw != 2 {
+				t.Fatalf("spinner frame %d prefix widths = (lipgloss=%d, ansi=%d), want (2, 2)", i, lw, aw)
 			}
 			next, _ := m.Update(m.spinner.Tick())
 			m = next.(Model)
@@ -2271,8 +2290,15 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 			"\U000f1447", "\U000f1448", "\U000f1449", "\U000f144a",
 		}
 		for i, want := range wantClockFrames {
-			if got := stripANSI(m.titleSpinner.View()); got != want {
+			view := m.titleSpinner.View()
+			if !strings.Contains(view, "\x1b[36m") {
+				t.Fatalf("titleSpinner frame %d view = %q, want colorCyan (\\x1b[36m)", i, view)
+			}
+			if got := stripANSI(view); got != want {
 				t.Fatalf("titleSpinner frame %d = %q, want %q", i, got, want)
+			}
+			if lw, aw := lipgloss.Width(view), ansi.StringWidth(view); lw != 1 || aw != 1 {
+				t.Fatalf("titleSpinner frame %d widths = (lipgloss=%d, ansi=%d), want (1, 1)", i, lw, aw)
 			}
 			next, _ := m.Update(m.titleSpinner.Tick())
 			m = next.(Model)
@@ -2287,48 +2313,88 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 			t.Errorf("empty scanning view missing pulsing dot spinner:\n%s", emptyScanPlain)
 		}
 
-		// Populate rows in stateScanning: title line uses rotating clock, Checking row uses pulsing dot.
+		// Populate rows in stateScanning: title line uses rotating clock, Checking row uses pulsing dot
+		// and aligns with Up to date / Patch / New digest status labels across all animation frames.
 		next, _ := m.Update(scanImagesMsg{
 			images: []runtime.LocalImage{
+				{Reference: "alpha:1.0.0", Tag: "1.0.0", Size: "100MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
+				{Reference: "beta:1.0.0", Tag: "1.0.0", Size: "110MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
+				{Reference: "gamma:1.0.0", Tag: "1.0.0", Size: "120MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
 				{Reference: "nginx:1.25.0", Tag: "1.25.0", Size: "187MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
 			},
 		})
 		m = next.(Model)
 
-		// Advance each spinner once so they show distinct non-initial frames too.
-		next, _ = m.Update(m.spinner.Tick())
-		m = next.(Model)
+		for idx, res := range []registry.CheckResult{
+			{Reference: "alpha:1.0.0", CurrentTag: "1.0.0", Kind: semver.UpdateNone},
+			{Reference: "beta:1.0.0", CurrentTag: "1.0.0", LatestTag: "1.0.1", NewReference: "beta:1.0.1", Kind: semver.UpdatePatch},
+			{Reference: "gamma:1.0.0", CurrentTag: "1.0.0", Kind: semver.UpdateDigest},
+		} {
+			next, _ = m.Update(scanProgressMsg{index: idx, result: res})
+			m = next.(Model)
+		}
+
+		// Advance titleSpinner once so it shows a distinct non-initial frame too.
 		next, _ = m.Update(m.titleSpinner.Tick())
 		m = next.(Model)
-
-		wantDot := wantDotFrames[1]
 		wantClock := wantClockFrames[1]
-		if got := stripANSI(m.spinner.View()); got != wantDot {
-			t.Fatalf("advanced spinner = %q, want %q", got, wantDot)
-		}
 		if got := stripANSI(m.titleSpinner.View()); got != wantClock {
 			t.Fatalf("advanced titleSpinner = %q, want %q", got, wantClock)
 		}
 
-		scanPlain := stripANSI(m.View().Content)
-		titleLine, _, _ := strings.Cut(scanPlain, "\n")
-		if !strings.HasSuffix(titleLine, wantClock+" 0/1") {
-			t.Errorf("scanning title line = %q, want suffix %q", titleLine, wantClock+" 0/1")
-		}
-		if strings.Contains(titleLine, wantDot) {
-			t.Errorf("scanning title line %q unexpectedly contains pulsing dot glyph %q", titleLine, wantDot)
-		}
+		var wantStatusCellWidth int
+		for frameIdx, wantDot := range wantDotFrames {
+			if got := stripANSI(m.spinner.View()); got != wantDot {
+				t.Fatalf("frame %d spinner = %q, want %q", frameIdx, got, wantDot)
+			}
 
-		_, dataRows := tableHeaderAndDataRows(scanPlain)
-		if len(dataRows) != 1 {
-			t.Fatalf("got %d table rows, want 1\n%s", len(dataRows), scanPlain)
-		}
-		statusCell := dataRows[0][6]
-		if !strings.Contains(statusCell, wantDot+" Checking") {
-			t.Errorf("Checking status cell = %q, want %q", statusCell, wantDot+" Checking")
-		}
-		if strings.Contains(statusCell, wantClock) {
-			t.Errorf("Checking status cell %q unexpectedly contains clock glyph %q", statusCell, wantClock)
+			scanPlain := stripANSI(m.View().Content)
+			titleLine, _, _ := strings.Cut(scanPlain, "\n")
+			if !strings.HasSuffix(titleLine, wantClock+" 3/4") {
+				t.Errorf("frame %d scanning title line = %q, want suffix %q", frameIdx, titleLine, wantClock+" 3/4")
+			}
+			if strings.Contains(titleLine, wantDot) {
+				t.Errorf("frame %d scanning title line %q unexpectedly contains pulsing dot glyph %q", frameIdx, titleLine, wantDot)
+			}
+
+			_, dataRows := tableHeaderAndDataRows(scanPlain)
+			if len(dataRows) != 4 {
+				t.Fatalf("got %d table rows, want 4\n%s", len(dataRows), scanPlain)
+			}
+
+			statusCell := dataRows[3][6]
+			if !strings.Contains(statusCell, wantDot+" Checking") {
+				t.Errorf("frame %d Checking status cell = %q, want %q", frameIdx, statusCell, wantDot+" Checking")
+			}
+			if strings.Contains(statusCell, wantClock) {
+				t.Errorf("frame %d Checking status cell %q unexpectedly contains clock glyph %q", frameIdx, statusCell, wantClock)
+			}
+
+			cellWidth := ansi.StringWidth(statusCell)
+			if frameIdx == 0 {
+				wantStatusCellWidth = cellWidth
+			} else if cellWidth != wantStatusCellWidth {
+				t.Errorf("frame %d Checking status cell width = %d, want constant %d", frameIdx, cellWidth, wantStatusCellWidth)
+			}
+
+			// Every status label ("Up to date", "Patch", "New digest", "Checking") must start at the same display column offset.
+			labelOffset := func(cell, label string) int {
+				idx := strings.Index(cell, label)
+				if idx < 0 {
+					t.Fatalf("status cell %q missing label %q", cell, label)
+				}
+				return ansi.StringWidth(cell[:idx])
+			}
+			checkingOffset := labelOffset(statusCell, "Checking")
+			for rowIdx, label := range []string{"Up to date", "Patch", "New digest"} {
+				if gotOffset := labelOffset(dataRows[rowIdx][6], label); gotOffset != checkingOffset {
+					t.Errorf("frame %d label %q offset = %d, want %d matching Checking (cell=%q vs checking=%q)",
+						frameIdx, label, gotOffset, checkingOffset, dataRows[rowIdx][6], statusCell)
+				}
+			}
+
+			next, _ = m.Update(m.spinner.Tick())
+			m = next.(Model)
 		}
 	})
 
@@ -2345,6 +2411,12 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 		}
 		if !reflect.DeepEqual(m.titleSpinner.Spinner, spinner.Dot) {
 			t.Errorf("m.titleSpinner.Spinner = %+v, want spinner.Dot (%+v)", m.titleSpinner.Spinner, spinner.Dot)
+		}
+		if !strings.Contains(m.spinner.View(), "\x1b[90m") {
+			t.Errorf("m.spinner.View() = %q, want colorGray (\\x1b[90m)", m.spinner.View())
+		}
+		if !strings.Contains(m.titleSpinner.View(), "\x1b[36m") {
+			t.Errorf("m.titleSpinner.View() = %q, want colorCyan (\\x1b[36m)", m.titleSpinner.View())
 		}
 		if got := stripANSI(m.spinner.View()); got != spinner.Dot.Frames[0] {
 			t.Errorf("m.spinner.View() = %q, want %q", got, spinner.Dot.Frames[0])

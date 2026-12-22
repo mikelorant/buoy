@@ -195,14 +195,13 @@ func NewModel(ctx context.Context, opts Options) Model {
 		rowSpinnerPreset = pulsingDotSpinner
 		titleSpinnerPreset = rotatingClockSpinner
 	}
-	spinnerStyle := spinner.WithStyle(lipgloss.NewStyle().Foreground(colorCyan))
 	sp := spinner.New(
 		spinner.WithSpinner(rowSpinnerPreset),
-		spinnerStyle,
+		spinner.WithStyle(lipgloss.NewStyle().Foreground(colorGray)),
 	)
 	tsp := spinner.New(
 		spinner.WithSpinner(titleSpinnerPreset),
-		spinnerStyle,
+		spinner.WithStyle(lipgloss.NewStyle().Foreground(colorCyan)),
 	)
 	pb := progress.New(
 		progress.WithColors(colorCyan, colorBlue),
