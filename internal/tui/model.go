@@ -131,8 +131,9 @@ type Model struct {
 	concurrency int
 	nowFn       func() time.Time
 
-	state   viewState
-	spinner spinner.Model
+	state        viewState
+	spinner      spinner.Model
+	titleSpinner spinner.Model
 
 	scanGen    int
 	scanEvents <-chan tea.Msg
@@ -160,6 +161,21 @@ type Model struct {
 	height int
 }
 
+var (
+	pulsingDotSpinner = spinner.Spinner{
+		Frames: []string{"\ueb8a", "\U000f09de", "\uea71", "\uf111", "\uea71", "\U000f09de"},
+		FPS:    120 * time.Millisecond,
+	}
+	rotatingClockSpinner = spinner.Spinner{
+		Frames: []string{
+			"\U000f143f", "\U000f1440", "\U000f1441", "\U000f1442",
+			"\U000f1443", "\U000f1444", "\U000f1445", "\U000f1446",
+			"\U000f1447", "\U000f1448", "\U000f1449", "\U000f144a",
+		},
+		FPS: 120 * time.Millisecond,
+	}
+)
+
 // NewModel creates a new buoy TUI model ready to scan local images.
 func NewModel(ctx context.Context, opts Options) Model {
 	if ctx == nil {
@@ -173,26 +189,38 @@ func NewModel(ctx context.Context, opts Options) Model {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	rowSpinnerPreset := spinner.Dot
+	titleSpinnerPreset := spinner.Dot
+	if opts.Icons {
+		rowSpinnerPreset = pulsingDotSpinner
+		titleSpinnerPreset = rotatingClockSpinner
+	}
+	spinnerStyle := spinner.WithStyle(lipgloss.NewStyle().Foreground(colorCyan))
 	sp := spinner.New(
-		spinner.WithSpinner(spinner.Dot),
-		spinner.WithStyle(lipgloss.NewStyle().Foreground(colorCyan)),
+		spinner.WithSpinner(rowSpinnerPreset),
+		spinnerStyle,
+	)
+	tsp := spinner.New(
+		spinner.WithSpinner(titleSpinnerPreset),
+		spinnerStyle,
 	)
 	pb := progress.New(
 		progress.WithColors(colorCyan, colorBlue),
 		progress.WithWidth(40),
 	)
 	return Model{
-		ctx:         ctx,
-		runtime:     opts.Runtime,
-		checker:     opts.Checker,
-		icons:       opts.Icons,
-		concurrency: concurrency,
-		nowFn:       nowFn,
-		state:       stateScanning,
-		spinner:     sp,
-		pullBar:     pb,
-		selected:    make(map[int]bool),
-		pullStates:  make(map[int]pullState),
+		ctx:          ctx,
+		runtime:      opts.Runtime,
+		checker:      opts.Checker,
+		icons:        opts.Icons,
+		concurrency:  concurrency,
+		nowFn:        nowFn,
+		state:        stateScanning,
+		spinner:      sp,
+		titleSpinner: tsp,
+		pullBar:      pb,
+		selected:     make(map[int]bool),
+		pullStates:   make(map[int]pullState),
 	}
 }
 
@@ -203,9 +231,9 @@ func (m Model) now() time.Time {
 	return time.Now()
 }
 
-// Init starts the spinner and launches the initial image listing.
+// Init starts the spinners and launches the initial image listing.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, m.listImagesCmd())
+	return tea.Batch(m.spinner.Tick, m.titleSpinner.Tick, m.listImagesCmd())
 }
 
 // Update handles Bubble Tea messages and transitions state.
@@ -221,9 +249,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case spinner.TickMsg:
 		if m.state == stateScanning || m.state == stateUpdating {
-			var cmd tea.Cmd
-			m.spinner, cmd = m.spinner.Update(msg)
-			return m, cmd
+			var cmd1, cmd2 tea.Cmd
+			m.spinner, cmd1 = m.spinner.Update(msg)
+			m.titleSpinner, cmd2 = m.titleSpinner.Update(msg)
+			return m, tea.Batch(cmd1, cmd2)
 		}
 		return m, nil
 
@@ -454,7 +483,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.pullProgress = nil
 			m.pullPercent = 0
 			m.state = stateUpdating
-			return m, tea.Batch(m.spinner.Tick, m.pullBar.SetPercent(0), m.pullNextCmd(0))
+			return m, tea.Batch(m.spinner.Tick, m.titleSpinner.Tick, m.pullBar.SetPercent(0), m.pullNextCmd(0))
 		case "n", "N", "esc":
 			m.confirmTargets = nil
 			m.state = stateReady
@@ -563,7 +592,7 @@ func (m Model) restartScan() (Model, tea.Cmd) {
 	m.pullPercent = 0
 	m.banner = ""
 	m.bannerIsErr = false
-	return m, tea.Batch(m.spinner.Tick, m.listImagesCmd())
+	return m, tea.Batch(m.spinner.Tick, m.titleSpinner.Tick, m.listImagesCmd())
 }
 
 func (m Model) hasCheckingRows() bool {
@@ -790,7 +819,7 @@ func (m Model) renderScanning() (header, body string) {
 
 	tableStr := m.renderInteractiveTable(true)
 	leftHeader := m.renderHeader()
-	rightProgress := m.spinner.View() + " " + styleSubtitle.Render(fmt.Sprintf("%d/%d", m.scanDone, m.scanTotal))
+	rightProgress := m.titleSpinner.View() + " " + styleSubtitle.Render(fmt.Sprintf("%d/%d", m.scanDone, m.scanTotal))
 
 	firstLine, _, _ := strings.Cut(tableStr, "\n")
 	tableWidth := lipgloss.Width(firstLine)

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
@@ -2239,4 +2240,128 @@ func TestCursorRowBackgroundPreservedAcrossStyledCells(t *testing.T) {
 	narrowRendered := m.renderInteractiveTable(true)
 	narrowLines := findDataLines(narrowRendered)
 	assertCursorRowFullBg236(t, narrowRendered, narrowLines[1])
+}
+
+func TestSpinnersIconsAndFallback(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	t.Run("icons enabled uses pulsing dot and rotating clock", func(t *testing.T) {
+		m := NewModel(context.Background(), Options{
+			Runtime: &fakeRuntime{kind: runtime.KindDocker},
+			Checker: &fakeChecker{},
+			Icons:   true,
+			Now:     func() time.Time { return now },
+		})
+
+		wantDotFrames := []string{"\ueb8a", "\U000f09de", "\uea71", "\uf111", "\uea71", "\U000f09de"}
+		for i, want := range wantDotFrames {
+			if got := stripANSI(m.spinner.View()); got != want {
+				t.Fatalf("spinner frame %d = %q, want %q", i, got, want)
+			}
+			next, _ := m.Update(m.spinner.Tick())
+			m = next.(Model)
+		}
+		if got := stripANSI(m.spinner.View()); got != wantDotFrames[0] {
+			t.Fatalf("spinner wrapped frame = %q, want %q", got, wantDotFrames[0])
+		}
+
+		wantClockFrames := []string{
+			"\U000f143f", "\U000f1440", "\U000f1441", "\U000f1442",
+			"\U000f1443", "\U000f1444", "\U000f1445", "\U000f1446",
+			"\U000f1447", "\U000f1448", "\U000f1449", "\U000f144a",
+		}
+		for i, want := range wantClockFrames {
+			if got := stripANSI(m.titleSpinner.View()); got != want {
+				t.Fatalf("titleSpinner frame %d = %q, want %q", i, got, want)
+			}
+			next, _ := m.Update(m.titleSpinner.Tick())
+			m = next.(Model)
+		}
+		if got := stripANSI(m.titleSpinner.View()); got != wantClockFrames[0] {
+			t.Fatalf("titleSpinner wrapped frame = %q, want %q", got, wantClockFrames[0])
+		}
+
+		// During stateScanning with 0 rows, body uses pulsing dot spinner.
+		emptyScanPlain := stripANSI(m.View().Content)
+		if !strings.Contains(emptyScanPlain, wantDotFrames[0]+" Checking local images... (0/0)") {
+			t.Errorf("empty scanning view missing pulsing dot spinner:\n%s", emptyScanPlain)
+		}
+
+		// Populate rows in stateScanning: title line uses rotating clock, Checking row uses pulsing dot.
+		next, _ := m.Update(scanImagesMsg{
+			images: []runtime.LocalImage{
+				{Reference: "nginx:1.25.0", Tag: "1.25.0", Size: "187MB", Created: now.Add(-time.Hour).Format(time.RFC3339)},
+			},
+		})
+		m = next.(Model)
+
+		// Advance each spinner once so they show distinct non-initial frames too.
+		next, _ = m.Update(m.spinner.Tick())
+		m = next.(Model)
+		next, _ = m.Update(m.titleSpinner.Tick())
+		m = next.(Model)
+
+		wantDot := wantDotFrames[1]
+		wantClock := wantClockFrames[1]
+		if got := stripANSI(m.spinner.View()); got != wantDot {
+			t.Fatalf("advanced spinner = %q, want %q", got, wantDot)
+		}
+		if got := stripANSI(m.titleSpinner.View()); got != wantClock {
+			t.Fatalf("advanced titleSpinner = %q, want %q", got, wantClock)
+		}
+
+		scanPlain := stripANSI(m.View().Content)
+		titleLine, _, _ := strings.Cut(scanPlain, "\n")
+		if !strings.HasSuffix(titleLine, wantClock+" 0/1") {
+			t.Errorf("scanning title line = %q, want suffix %q", titleLine, wantClock+" 0/1")
+		}
+		if strings.Contains(titleLine, wantDot) {
+			t.Errorf("scanning title line %q unexpectedly contains pulsing dot glyph %q", titleLine, wantDot)
+		}
+
+		_, dataRows := tableHeaderAndDataRows(scanPlain)
+		if len(dataRows) != 1 {
+			t.Fatalf("got %d table rows, want 1\n%s", len(dataRows), scanPlain)
+		}
+		statusCell := dataRows[0][6]
+		if !strings.Contains(statusCell, wantDot+" Checking") {
+			t.Errorf("Checking status cell = %q, want %q", statusCell, wantDot+" Checking")
+		}
+		if strings.Contains(statusCell, wantClock) {
+			t.Errorf("Checking status cell %q unexpectedly contains clock glyph %q", statusCell, wantClock)
+		}
+	})
+
+	t.Run("icons disabled falls back to spinner.Dot", func(t *testing.T) {
+		m := NewModel(context.Background(), Options{
+			Runtime: &fakeRuntime{kind: runtime.KindDocker},
+			Checker: &fakeChecker{},
+			Icons:   false,
+			Now:     func() time.Time { return now },
+		})
+
+		if !reflect.DeepEqual(m.spinner.Spinner, spinner.Dot) {
+			t.Errorf("m.spinner.Spinner = %+v, want spinner.Dot (%+v)", m.spinner.Spinner, spinner.Dot)
+		}
+		if !reflect.DeepEqual(m.titleSpinner.Spinner, spinner.Dot) {
+			t.Errorf("m.titleSpinner.Spinner = %+v, want spinner.Dot (%+v)", m.titleSpinner.Spinner, spinner.Dot)
+		}
+		if got := stripANSI(m.spinner.View()); got != spinner.Dot.Frames[0] {
+			t.Errorf("m.spinner.View() = %q, want %q", got, spinner.Dot.Frames[0])
+		}
+		if got := stripANSI(m.titleSpinner.View()); got != spinner.Dot.Frames[0] {
+			t.Errorf("m.titleSpinner.View() = %q, want %q", got, spinner.Dot.Frames[0])
+		}
+
+		next, _ := m.Update(m.spinner.Tick())
+		m = next.(Model)
+		next, _ = m.Update(m.titleSpinner.Tick())
+		m = next.(Model)
+		if got := stripANSI(m.spinner.View()); got != spinner.Dot.Frames[1] {
+			t.Errorf("advanced m.spinner.View() = %q, want %q", got, spinner.Dot.Frames[1])
+		}
+		if got := stripANSI(m.titleSpinner.View()); got != spinner.Dot.Frames[1] {
+			t.Errorf("advanced m.titleSpinner.View() = %q, want %q", got, spinner.Dot.Frames[1])
+		}
+	})
 }
