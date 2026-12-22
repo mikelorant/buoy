@@ -249,12 +249,12 @@ func FormatLatest(res registry.CheckResult) string {
 // FormatCheckbox formats the selection column for a row.
 func FormatCheckbox(updatable, selected bool) string {
 	if !updatable {
-		return "   "
+		return " "
 	}
 	if selected {
-		return styleCheckboxSelected.Render("[x]")
+		return styleCheckboxSelected.Render("●")
 	}
-	return "[ ]"
+	return "○"
 }
 
 // FormatSize formats the SIZE column value, returning "-" when empty.

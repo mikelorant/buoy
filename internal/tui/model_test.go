@@ -442,7 +442,7 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 
 	// Initial scanning view with 0 rows still renders header, checking status, and quit help.
 	initialView := stripANSI(m.View().Content)
-	if !strings.Contains(initialView, "buoy · docker · 0 images · 0 updates available") {
+	if !strings.Contains(initialView, "buoy · docker · 0 images · 0 updates") {
 		t.Fatalf("initial scanning view missing empty header:\n%s", initialView)
 	}
 	if !strings.Contains(initialView, "Checking local images... (0/0)") {
@@ -477,7 +477,7 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	}
 
 	scanView := m.View().Content
-	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking", "buoy", "2 images · 320MB on disk · 0 updates available"} {
+	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking", "buoy", "2 images · 0 updates · 320MB on disk"} {
 		if !strings.Contains(scanView, want) {
 			t.Errorf("scanning view missing %q:\n%s", want, scanView)
 		}
@@ -488,10 +488,10 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	if strings.Contains(plainScanView, "What will change") {
 		t.Errorf("scanning view unexpectedly contains detail box:\n%s", plainScanView)
 	}
-	if count := strings.Count(plainScanView, "2 images · 320MB on disk"); count != 1 {
+	if count := strings.Count(plainScanView, "320MB on disk"); count != 1 {
 		t.Errorf("scanning view disk summary count = %d, want 1 (header only, no bottom summary):\n%s", count, plainScanView)
 	}
-	idxHeaderTotal := strings.Index(plainScanView, "buoy · docker · 2 images · 320MB on disk · 0 updates available")
+	idxHeaderTotal := strings.Index(plainScanView, "buoy · docker · 2 images · 0 updates · 320MB on disk")
 	idxTable := strings.Index(plainScanView, "╭")
 	idxTableEnd := strings.LastIndex(plainScanView, "╯")
 	idxChecking := strings.Index(plainScanView, "Checking local images... (0/2)")
@@ -568,10 +568,10 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	if strings.Contains(plainReadyView, "What will change") {
 		t.Errorf("ready view unexpectedly contains detail box:\n%s", plainReadyView)
 	}
-	if !strings.Contains(plainReadyView, "buoy · docker · 2 images · 320MB on disk · 1 updates available") {
+	if !strings.Contains(plainReadyView, "buoy · docker · 2 images · 1 updates · 320MB on disk") {
 		t.Errorf("ready view missing header disk summary:\n%s", plainReadyView)
 	}
-	if count := strings.Count(plainReadyView, "2 images · 320MB on disk"); count != 1 {
+	if count := strings.Count(plainReadyView, "320MB on disk"); count != 1 {
 		t.Errorf("ready view disk summary count = %d, want 1 (header only, no bottom summary):\n%s", count, plainReadyView)
 	}
 	idxReadyTable := strings.Index(plainReadyView, "╭")
@@ -863,10 +863,10 @@ func TestPolishSubtitleSummaryAndNoDetailPanel(t *testing.T) {
 	if strings.Contains(plain, "Total:") {
 		t.Errorf("ready view unexpectedly contains 'Total:' prefix:\n%s", plain)
 	}
-	if !strings.Contains(plain, "buoy · docker · 2 images · 1.11GB on disk · 2 updates available") {
+	if !strings.Contains(plain, "buoy · docker · 2 images · 2 updates · 1.11GB on disk") {
 		t.Errorf("ready view missing header summary:\n%s", plain)
 	}
-	if count := strings.Count(plain, "2 images · 1.11GB on disk"); count != 1 {
+	if count := strings.Count(plain, "1.11GB on disk"); count != 1 {
 		t.Errorf("ready view summary count = %d, want 1 (header only, no bottom summary):\n%s", count, plain)
 	}
 	if !strings.Contains(plain, glyphDigest+"New digest") {
@@ -874,7 +874,7 @@ func TestPolishSubtitleSummaryAndNoDetailPanel(t *testing.T) {
 	}
 
 	// Verify header subtitle uses white foreground (colorWhite / ANSI 37) rather than gray (ANSI 90).
-	wantSub := styleSubtitle.Render(" · docker · 2 images · 1.11GB on disk · 2 updates available")
+	wantSub := styleSubtitle.Render(" · docker · 2 images · 2 updates · 1.11GB on disk")
 	if !strings.Contains(view, wantSub) {
 		t.Errorf("header subtitle not rendered with white styleSubtitle %q:\n%s", wantSub, view)
 	}
@@ -886,7 +886,7 @@ func TestPolishSubtitleSummaryAndNoDetailPanel(t *testing.T) {
 	}
 
 	// Verify ready layout order: header summary -> table -> help line (with no bottom summary below table).
-	idxSummary := strings.Index(plain, "2 images · 1.11GB on disk")
+	idxSummary := strings.Index(plain, "2 images · 2 updates · 1.11GB on disk")
 	idxTableStart := strings.Index(plain, "╭")
 	idxTableEnd := strings.LastIndex(plain, "╯")
 	idxHelp := strings.Index(plain, "[↑/↓ j/k] move")
@@ -896,7 +896,7 @@ func TestPolishSubtitleSummaryAndNoDetailPanel(t *testing.T) {
 
 	m.banner = "No updates available."
 	plainWithBanner := stripANSI(m.View().Content)
-	idxSummaryB := strings.Index(plainWithBanner, "2 images · 1.11GB on disk")
+	idxSummaryB := strings.Index(plainWithBanner, "2 images · 2 updates · 1.11GB on disk")
 	idxTableEndB := strings.LastIndex(plainWithBanner, "╯")
 	idxBannerB := strings.Index(plainWithBanner, "No updates available.")
 	idxHelpB := strings.Index(plainWithBanner, "[↑/↓ j/k] move")
@@ -1198,19 +1198,19 @@ func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
 	if strings.Contains(view, "What will change") {
 		t.Errorf("ready view unexpectedly contains detail box:\n%s", view)
 	}
-	wantSharedHeader := "buoy · docker · 2 images (1 unique) · 245MB on disk (245MB shared across 1 image IDs) · 1 updates available"
+	wantSharedHeader := "buoy · docker · 2 images (1 unique) · 1 updates · 245MB on disk (245MB shared)"
 	if !strings.Contains(view, wantSharedHeader) {
 		t.Errorf("header missing expected shared summary %q:\n%s", wantSharedHeader, view)
 	}
-	wantSharedSummary := "2 images (1 unique) · 245MB on disk (245MB shared across 1 image IDs)"
-	if count := strings.Count(view, wantSharedSummary); count != 1 {
+	if count := strings.Count(view, "245MB on disk"); count != 1 {
 		t.Errorf("ready view shared summary count = %d, want 1 (header only, no bottom summary):\n%s", count, view)
 	}
-	if idxSum, idxTbl := strings.Index(view, wantSharedSummary), strings.Index(view, "╭"); !(idxSum >= 0 && idxSum < idxTbl) {
+	if idxSum, idxTbl := strings.Index(view, wantSharedHeader), strings.Index(view, "╭"); !(idxSum >= 0 && idxSum < idxTbl) {
 		t.Errorf("expected shared summary in header before table (summary=%d, table=%d):\n%s", idxSum, idxTbl, view)
 	}
 
 	// RenderTableAt (buoy check) still renders FormatBottomTotal below the table.
+	wantSharedSummary := "2 images (1 unique) · 245MB on disk (245MB shared across 1 image IDs)"
 	tableOut := stripANSI(RenderTableAt([]CheckEntry{
 		{Image: m.rows[0].Image, Result: m.rows[0].Result},
 		{Image: m.rows[1].Image, Result: m.rows[1].Result},
@@ -1529,14 +1529,14 @@ func TestPullProgressStreamingAndBar(t *testing.T) {
 }
 
 func TestFormatCheckboxAndCompactColumnWidth(t *testing.T) {
-	if got := stripANSI(FormatCheckbox(true, true)); got != "[x]" {
-		t.Errorf("FormatCheckbox(true, true) = %q, want %q", got, "[x]")
+	if got := stripANSI(FormatCheckbox(true, true)); got != "●" {
+		t.Errorf("FormatCheckbox(true, true) = %q, want %q", got, "●")
 	}
-	if got := FormatCheckbox(true, false); got != "[ ]" {
-		t.Errorf("FormatCheckbox(true, false) = %q, want %q", got, "[ ]")
+	if got := FormatCheckbox(true, false); got != "○" {
+		t.Errorf("FormatCheckbox(true, false) = %q, want %q", got, "○")
 	}
-	if got := FormatCheckbox(false, false); got != "   " {
-		t.Errorf("FormatCheckbox(false, false) = %q, want %q", got, "   ")
+	if got := FormatCheckbox(false, false); got != " " {
+		t.Errorf("FormatCheckbox(false, false) = %q, want %q", got, " ")
 	}
 
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
@@ -1605,13 +1605,13 @@ func TestFormatCheckboxAndCompactColumnWidth(t *testing.T) {
 	if len(data) != 3 {
 		t.Fatalf("got %d rows, want 3\n%s", len(data), rendered)
 	}
-	if w := len([]rune(header[0])); w != 5 {
-		t.Errorf("header checkbox column width = %d (%q), want 5", w, header[0])
+	if w := len([]rune(header[0])); w != 3 {
+		t.Errorf("header checkbox column width = %d (%q), want 3", w, header[0])
 	}
-	wantCol0 := []string{" [x] ", " [ ] ", "     "}
+	wantCol0 := []string{" ● ", " ○ ", "   "}
 	for i, row := range data {
-		if w := len([]rune(row[0])); w != 5 {
-			t.Errorf("row %d checkbox column width = %d (%q), want 5", i, w, row[0])
+		if w := len([]rune(row[0])); w != 3 {
+			t.Errorf("row %d checkbox column width = %d (%q), want 3", i, w, row[0])
 		}
 		if row[0] != wantCol0[i] {
 			t.Errorf("row %d checkbox cell = %q, want %q", i, row[0], wantCol0[i])

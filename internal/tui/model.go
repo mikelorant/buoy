@@ -755,14 +755,23 @@ func (m Model) renderHeader() string {
 	if m.runtime != nil {
 		rtKind = string(m.runtime.Kind())
 	}
-	summaryPart := formatDiskSummary(ComputeDiskSummary(m.rows))
-	if summaryPart == "" {
-		summaryPart = "0 images"
+	s := ComputeDiskSummary(m.rows)
+	updates := m.updatableCount()
+
+	var summaryText string
+	switch {
+	case s.TotalImages == 0:
+		summaryText = fmt.Sprintf(" · %s · 0 images · %d updates", rtKind, updates)
+	case s.UniqueImages < s.TotalImages:
+		summaryText = fmt.Sprintf(" · %s · %d images (%d unique) · %d updates · %s on disk (%s shared)",
+			rtKind, s.TotalImages, s.UniqueImages, updates,
+			runtime.FormatBytes(s.TotalBytes), runtime.FormatBytes(s.SharedBytes))
+	default:
+		summaryText = fmt.Sprintf(" · %s · %d images · %d updates · %s on disk",
+			rtKind, s.TotalImages, updates, runtime.FormatBytes(s.TotalBytes))
 	}
-	title := styleTitle.Render("buoy")
-	meta := styleSubtitle.Render(fmt.Sprintf(" · %s · %s · %d updates available",
-		rtKind, summaryPart, m.updatableCount()))
-	return title + meta
+
+	return styleTitle.Render("buoy") + styleSubtitle.Render(summaryText)
 }
 
 func (m Model) renderScanning() string {
@@ -1018,7 +1027,7 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 		maxStatus = max(maxStatus, lipgloss.Width(statusCol))
 	}
 
-	otherWidth := 3 + maxSize + maxAge + maxTag + maxLatest + maxStatus
+	otherWidth := 1 + maxSize + maxAge + maxTag + maxLatest + maxStatus
 	displays := make([]string, len(m.rows))
 	neededImgWidth := 0
 	for i, row := range m.rows {
@@ -1072,7 +1081,7 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 			if row == table.HeaderRow {
 				style := styleTableHeader
 				if col == 0 {
-					style = style.Width(5).MaxWidth(5)
+					style = style.Width(3).MaxWidth(3)
 				} else if col == 4 {
 					style = style.Align(lipgloss.Right)
 				}
@@ -1083,7 +1092,7 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 				style = style.Inherit(styleCursorRow)
 			}
 			if col == 0 {
-				style = style.Width(5).MaxWidth(5)
+				style = style.Width(3).MaxWidth(3)
 			} else if col == 4 {
 				style = style.Align(lipgloss.Right)
 			}
