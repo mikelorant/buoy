@@ -415,8 +415,11 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 		Now:     func() time.Time { return now },
 	})
 
-	// Initial scanning view with 0 rows still renders checking status and quit help.
+	// Initial scanning view with 0 rows still renders header, checking status, and quit help.
 	initialView := stripANSI(m.View().Content)
+	if !strings.Contains(initialView, "buoy · docker · 0 images · 0 updates available") {
+		t.Fatalf("initial scanning view missing empty header:\n%s", initialView)
+	}
 	if !strings.Contains(initialView, "Checking local images... (0/0)") {
 		t.Fatalf("initial scanning view missing checking status:\n%s", initialView)
 	}
@@ -449,7 +452,7 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	}
 
 	scanView := m.View().Content
-	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking", "2 images · 320MB on disk"} {
+	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking", "buoy", "2 images · 320MB on disk · 0 updates available"} {
 		if !strings.Contains(scanView, want) {
 			t.Errorf("scanning view missing %q:\n%s", want, scanView)
 		}
@@ -460,15 +463,19 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	if strings.Contains(plainScanView, "What will change") {
 		t.Errorf("scanning view unexpectedly contains detail box:\n%s", plainScanView)
 	}
+	if count := strings.Count(plainScanView, "2 images · 320MB on disk"); count != 1 {
+		t.Errorf("scanning view disk summary count = %d, want 1 (header only, no bottom summary):\n%s", count, plainScanView)
+	}
+	idxHeaderTotal := strings.Index(plainScanView, "buoy · docker · 2 images · 320MB on disk · 0 updates available")
 	idxTable := strings.Index(plainScanView, "╭")
-	idxTotal := strings.Index(plainScanView, "2 images · 320MB on disk")
+	idxTableEnd := strings.LastIndex(plainScanView, "╯")
 	idxChecking := strings.Index(plainScanView, "Checking local images... (0/2)")
 	idxHelp := strings.Index(plainScanView, "[↑/↓ j/k] move")
-	if idxTable < 0 || idxTotal < 0 || idxChecking < 0 || idxHelp < 0 {
-		t.Fatalf("scanning view missing expected sections (table=%d total=%d checking=%d help=%d):\n%s", idxTable, idxTotal, idxChecking, idxHelp, plainScanView)
+	if idxHeaderTotal < 0 || idxTable < 0 || idxTableEnd < 0 || idxChecking < 0 || idxHelp < 0 {
+		t.Fatalf("scanning view missing expected sections (header=%d table=%d tableEnd=%d checking=%d help=%d):\n%s", idxHeaderTotal, idxTable, idxTableEnd, idxChecking, idxHelp, plainScanView)
 	}
-	if !(idxTable < idxTotal && idxTotal < idxChecking && idxChecking < idxHelp) {
-		t.Errorf("scanning view sections out of order (table=%d, total=%d, checking=%d, help=%d):\n%s", idxTable, idxTotal, idxChecking, idxHelp, plainScanView)
+	if !(idxHeaderTotal < idxTable && idxTableEnd < idxChecking && idxChecking < idxHelp) {
+		t.Errorf("scanning view sections out of order (header=%d, table=%d, tableEnd=%d, checking=%d, help=%d):\n%s", idxHeaderTotal, idxTable, idxTableEnd, idxChecking, idxHelp, plainScanView)
 	}
 
 	// Cannot select row while still checking.
@@ -536,8 +543,11 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	if strings.Contains(plainReadyView, "What will change") {
 		t.Errorf("ready view unexpectedly contains detail box:\n%s", plainReadyView)
 	}
-	if !strings.Contains(plainReadyView, "2 images · 320MB on disk") {
-		t.Errorf("ready view missing bottom summary:\n%s", plainReadyView)
+	if !strings.Contains(plainReadyView, "buoy · docker · 2 images · 320MB on disk · 1 updates available") {
+		t.Errorf("ready view missing header disk summary:\n%s", plainReadyView)
+	}
+	if count := strings.Count(plainReadyView, "2 images · 320MB on disk"); count != 1 {
+		t.Errorf("ready view disk summary count = %d, want 1 (header only, no bottom summary):\n%s", count, plainReadyView)
 	}
 	idxReadyTable := strings.Index(plainReadyView, "╭")
 	if idxReadyTable < 0 {
@@ -828,44 +838,45 @@ func TestPolishSubtitleSummaryAndNoDetailPanel(t *testing.T) {
 	if strings.Contains(plain, "Total:") {
 		t.Errorf("ready view unexpectedly contains 'Total:' prefix:\n%s", plain)
 	}
-	if !strings.Contains(plain, "2 images · 1.11GB on disk") {
-		t.Errorf("ready view missing bottom summary:\n%s", plain)
+	if !strings.Contains(plain, "buoy · docker · 2 images · 1.11GB on disk · 2 updates available") {
+		t.Errorf("ready view missing header summary:\n%s", plain)
+	}
+	if count := strings.Count(plain, "2 images · 1.11GB on disk"); count != 1 {
+		t.Errorf("ready view summary count = %d, want 1 (header only, no bottom summary):\n%s", count, plain)
 	}
 	if !strings.Contains(plain, glyphDigest+"New digest") {
 		t.Errorf("ready view missing nf-md-refresh digest glyph:\n%s", plain)
 	}
 
-	// Verify header subtitle and bottom summary use white foreground (colorWhite / ANSI 37) rather than gray (ANSI 90).
-	wantSub := styleSubtitle.Render(" · docker · 2 images · 2 updates available")
+	// Verify header subtitle uses white foreground (colorWhite / ANSI 37) rather than gray (ANSI 90).
+	wantSub := styleSubtitle.Render(" · docker · 2 images · 1.11GB on disk · 2 updates available")
 	if !strings.Contains(view, wantSub) {
 		t.Errorf("header subtitle not rendered with white styleSubtitle %q:\n%s", wantSub, view)
-	}
-	wantSummary := styleSubtitle.Render("2 images · 1.11GB on disk")
-	if !strings.Contains(view, wantSummary) {
-		t.Errorf("bottom summary not rendered with white styleSubtitle %q:\n%s", wantSummary, view)
 	}
 	if gotFG := styleSubtitle.GetForeground(); gotFG != colorWhite {
 		t.Errorf("styleSubtitle foreground = %v, want colorWhite (%v)", gotFG, colorWhite)
 	}
-	if strings.Contains(wantSub, "\x1b[90m") || strings.Contains(wantSummary, "\x1b[90m") {
-		t.Errorf("subtitle or summary unexpectedly contains gray ANSI 90: sub=%q summary=%q", wantSub, wantSummary)
+	if strings.Contains(wantSub, "\x1b[90m") {
+		t.Errorf("subtitle unexpectedly contains gray ANSI 90: sub=%q", wantSub)
 	}
 
-	// Verify ready layout order: table -> bottom summary -> help line (with banner in between when set).
-	idxTableEnd := strings.LastIndex(plain, "╯")
+	// Verify ready layout order: header summary -> table -> help line (with no bottom summary below table).
 	idxSummary := strings.Index(plain, "2 images · 1.11GB on disk")
+	idxTableStart := strings.Index(plain, "╭")
+	idxTableEnd := strings.LastIndex(plain, "╯")
 	idxHelp := strings.Index(plain, "[↑/↓ j/k] move")
-	if !(idxTableEnd >= 0 && idxTableEnd < idxSummary && idxSummary < idxHelp) {
-		t.Errorf("ready view sections out of order (tableEnd=%d, summary=%d, help=%d):\n%s", idxTableEnd, idxSummary, idxHelp, plain)
+	if !(idxSummary >= 0 && idxSummary < idxTableStart && idxTableEnd > idxTableStart && idxTableEnd < idxHelp) {
+		t.Errorf("ready view sections out of order (summary=%d, tableStart=%d, tableEnd=%d, help=%d):\n%s", idxSummary, idxTableStart, idxTableEnd, idxHelp, plain)
 	}
 
 	m.banner = "No updates available."
 	plainWithBanner := stripANSI(m.View().Content)
 	idxSummaryB := strings.Index(plainWithBanner, "2 images · 1.11GB on disk")
+	idxTableEndB := strings.LastIndex(plainWithBanner, "╯")
 	idxBannerB := strings.Index(plainWithBanner, "No updates available.")
 	idxHelpB := strings.Index(plainWithBanner, "[↑/↓ j/k] move")
-	if !(idxSummaryB >= 0 && idxSummaryB < idxBannerB && idxBannerB < idxHelpB) {
-		t.Errorf("ready view with banner out of order (summary=%d, banner=%d, help=%d):\n%s", idxSummaryB, idxBannerB, idxHelpB, plainWithBanner)
+	if !(idxSummaryB >= 0 && idxSummaryB < idxTableEndB && idxTableEndB < idxBannerB && idxBannerB < idxHelpB) {
+		t.Errorf("ready view with banner out of order (summary=%d, tableEnd=%d, banner=%d, help=%d):\n%s", idxSummaryB, idxTableEndB, idxBannerB, idxHelpB, plainWithBanner)
 	}
 }
 
@@ -1145,8 +1156,8 @@ func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
 		t.Errorf("FormatBottomTotal(emptyIDs) = %q, want %q", got, "2 images · 300MB on disk")
 	}
 
-	// Header and bottom summary reflect deduplicated unique count without detail panel.
-	m := NewModel(context.Background(), Options{Runtime: &fakeRuntime{}, Checker: &fakeChecker{}})
+	// Header reflects deduplicated unique count and shared disk usage without detail panel or bottom summary.
+	m := NewModel(context.Background(), Options{Runtime: &fakeRuntime{kind: runtime.KindDocker}, Checker: &fakeChecker{}})
 	m.state = stateReady
 	m.rows = []Row{
 		{
@@ -1162,11 +1173,25 @@ func TestComputeDiskSummaryAndBottomTotal(t *testing.T) {
 	if strings.Contains(view, "What will change") {
 		t.Errorf("ready view unexpectedly contains detail box:\n%s", view)
 	}
-	if !strings.Contains(view, "2 images (1 unique)") {
-		t.Errorf("header/bottom missing unique count:\n%s", view)
+	wantSharedHeader := "buoy · docker · 2 images (1 unique) · 245MB on disk (245MB shared across 1 image IDs) · 1 updates available"
+	if !strings.Contains(view, wantSharedHeader) {
+		t.Errorf("header missing expected shared summary %q:\n%s", wantSharedHeader, view)
 	}
-	if !strings.Contains(view, "2 images (1 unique) · 245MB on disk (245MB shared across 1 image IDs)") {
-		t.Errorf("bottom summary missing expected shared summary:\n%s", view)
+	wantSharedSummary := "2 images (1 unique) · 245MB on disk (245MB shared across 1 image IDs)"
+	if count := strings.Count(view, wantSharedSummary); count != 1 {
+		t.Errorf("ready view shared summary count = %d, want 1 (header only, no bottom summary):\n%s", count, view)
+	}
+	if idxSum, idxTbl := strings.Index(view, wantSharedSummary), strings.Index(view, "╭"); !(idxSum >= 0 && idxSum < idxTbl) {
+		t.Errorf("expected shared summary in header before table (summary=%d, table=%d):\n%s", idxSum, idxTbl, view)
+	}
+
+	// RenderTableAt (buoy check) still renders FormatBottomTotal below the table.
+	tableOut := stripANSI(RenderTableAt([]CheckEntry{
+		{Image: m.rows[0].Image, Result: m.rows[0].Result},
+		{Image: m.rows[1].Image, Result: m.rows[1].Result},
+	}, false, time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)))
+	if idxTblEnd, idxTotal := strings.LastIndex(tableOut, "╯"), strings.Index(tableOut, wantSharedSummary); !(idxTblEnd >= 0 && idxTblEnd < idxTotal) {
+		t.Errorf("RenderTableAt missing bottom summary below table (tableEnd=%d, total=%d):\n%s", idxTblEnd, idxTotal, tableOut)
 	}
 }
 

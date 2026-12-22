@@ -755,14 +755,13 @@ func (m Model) renderHeader() string {
 	if m.runtime != nil {
 		rtKind = string(m.runtime.Kind())
 	}
-	summary := ComputeDiskSummary(m.rows)
-	countPart := fmt.Sprintf("%d images", len(m.rows))
-	if summary.TotalImages > 0 && summary.UniqueImages < summary.TotalImages {
-		countPart = fmt.Sprintf("%d images (%d unique)", summary.TotalImages, summary.UniqueImages)
+	summaryPart := formatDiskSummary(ComputeDiskSummary(m.rows))
+	if summaryPart == "" {
+		summaryPart = "0 images"
 	}
 	title := styleTitle.Render("buoy")
 	meta := styleSubtitle.Render(fmt.Sprintf(" · %s · %s · %d updates available",
-		rtKind, countPart, m.updatableCount()))
+		rtKind, summaryPart, m.updatableCount()))
 	return title + meta
 }
 
@@ -776,10 +775,6 @@ func (m Model) renderScanning() string {
 	}
 
 	b.WriteString(m.renderInteractiveTable(true))
-	if total := FormatBottomTotal(m.images()); total != "" {
-		b.WriteString("\n")
-		b.WriteString(styleSubtitle.Render(total))
-	}
 	b.WriteString("\n\n")
 	b.WriteString(fmt.Sprintf("%s %s", m.spinner.View(), progress))
 	if m.banner != "" {
@@ -809,10 +804,6 @@ func (m Model) renderReady() string {
 	}
 
 	b.WriteString(m.renderInteractiveTable(true))
-	if total := FormatBottomTotal(m.images()); total != "" {
-		b.WriteString("\n")
-		b.WriteString(styleSubtitle.Render(total))
-	}
 
 	if m.banner != "" {
 		b.WriteString("\n\n")
@@ -1185,9 +1176,7 @@ func computeDiskSummaryImages(images []runtime.LocalImage) DiskSummary {
 	return summary
 }
 
-// FormatBottomTotal formats the deduplicated disk summary line displayed below the table.
-func FormatBottomTotal(images []runtime.LocalImage) string {
-	s := computeDiskSummaryImages(images)
+func formatDiskSummary(s DiskSummary) string {
 	if s.TotalImages == 0 {
 		return ""
 	}
@@ -1197,6 +1186,11 @@ func FormatBottomTotal(images []runtime.LocalImage) string {
 			s.TotalImages, s.UniqueImages, totalStr, runtime.FormatBytes(s.SharedBytes), s.SharedIDCount)
 	}
 	return fmt.Sprintf("%d images · %s on disk", s.TotalImages, totalStr)
+}
+
+// FormatBottomTotal formats the deduplicated disk summary line displayed below the table.
+func FormatBottomTotal(images []runtime.LocalImage) string {
+	return formatDiskSummary(computeDiskSummaryImages(images))
 }
 
 func (m Model) images() []runtime.LocalImage {
