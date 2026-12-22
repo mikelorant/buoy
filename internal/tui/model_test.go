@@ -970,6 +970,18 @@ func TestPolishSubtitleSummaryAndNoDetailPanel(t *testing.T) {
 		t.Errorf("subtitle unexpectedly contains gray ANSI 90: sub=%q", wantSub)
 	}
 
+	// Verify bottom help text uses white foreground (colorWhite / ANSI 37) matching the header subtitle.
+	wantHelp := styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [enter/u] pull  [g] group  [r] re-scan  [q] quit")
+	if !strings.Contains(view, wantHelp) {
+		t.Errorf("bottom help text not rendered with white styleHelp %q:\n%s", wantHelp, view)
+	}
+	if gotFG := styleHelp.GetForeground(); gotFG != colorWhite {
+		t.Errorf("styleHelp foreground = %v, want colorWhite (%v)", gotFG, colorWhite)
+	}
+	if strings.Contains(wantHelp, "\x1b[90m") {
+		t.Errorf("help text unexpectedly contains gray ANSI 90: help=%q", wantHelp)
+	}
+
 	// Verify ready layout order: header summary -> table -> help line (with no bottom summary below table).
 	idxSummary := strings.Index(plain, "2 images · 2 updates · 1.11GB on disk")
 	idxTableStart := strings.Index(plain, "╭")

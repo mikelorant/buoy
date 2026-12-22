@@ -74,7 +74,7 @@ var (
 				Foreground(colorGreen)
 
 	styleHelp = lipgloss.NewStyle().
-			Foreground(colorGray)
+			Foreground(colorWhite)
 
 	styleTableHeader = lipgloss.NewStyle().
 				Bold(true).
