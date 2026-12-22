@@ -49,7 +49,6 @@ Keybindings:
 Run a non-interactive check:
 
 ```sh
-buoy check
 buoy check --json
 ```
 
