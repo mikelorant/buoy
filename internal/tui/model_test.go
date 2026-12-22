@@ -449,7 +449,7 @@ func TestProgressiveScanAndInPlaceUpdates(t *testing.T) {
 	}
 
 	scanView := m.View().Content
-	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking...", "2 images · 320MB on disk"} {
+	for _, want := range []string{"IMAGE", "TAG", "LATEST", "SIZE", "AGE", "STATUS", "120MB", "2 days ago", "200MB", "5 hours ago", "Checking", "2 images · 320MB on disk"} {
 		if !strings.Contains(scanView, want) {
 			t.Errorf("scanning view missing %q:\n%s", want, scanView)
 		}
@@ -2109,14 +2109,14 @@ func TestCursorRowBackgroundPreservedAcrossStyledCells(t *testing.T) {
 		}
 	}
 
-	// Verify cursor row preserves bg236 when checking (spinner + Checking...) and pulling (spinner + Pulling...).
+	// Verify cursor row preserves bg236 when checking (spinner + Checking) and pulling (spinner + Pulling...).
 	m.cursor = 1
 	m.rows[1].Checking = true
 	checkingRendered := m.renderInteractiveTable(true)
 	checkingLines := findDataLines(checkingRendered)
 	assertCursorRowFullBg236(t, checkingRendered, checkingLines[1])
 	if !strings.Contains(checkingLines[1], "\x1b[90m") {
-		t.Errorf("checking cursor row lost gray foreground on Checking... label: %q", checkingLines[1])
+		t.Errorf("checking cursor row lost gray foreground on Checking label: %q", checkingLines[1])
 	}
 
 	m.rows[1].Checking = false

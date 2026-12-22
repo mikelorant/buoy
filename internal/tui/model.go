@@ -1006,7 +1006,7 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 		statusCol := FormatStatus(res.Kind, m.icons)
 		if row.Checking {
 			latestCol = ""
-			statusCol = m.spinner.View() + styleStatusGray.Render(" Checking...")
+			statusCol = m.spinner.View() + styleStatusGray.Render(" Checking")
 		} else if ps, ok := m.pullStates[i]; ok {
 			statusCol = m.formatPullStatus(ps)
 		}
