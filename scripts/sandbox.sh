@@ -30,6 +30,7 @@ seed() {
     docker.io/library/caddy:latest \
     docker.io/library/redis:latest \
     docker.io/library/debian:latest \
+    docker.io/hairyhenderson/gomplate:latest \
     public.ecr.aws/amazonlinux/amazonlinux:2023-minimal \
     docker.io/library/alpine:3.19 \
     docker.io/library/nats:2.10 \
