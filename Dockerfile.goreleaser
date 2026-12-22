@@ -1,0 +1,7 @@
+FROM alpine:3.21
+
+ARG TARGETPLATFORM
+RUN apk add --no-cache ca-certificates podman
+COPY $TARGETPLATFORM/buoy /usr/local/bin/buoy
+
+ENTRYPOINT ["buoy"]

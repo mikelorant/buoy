@@ -1,0 +1,61 @@
+version: 2
+
+project_name: buoy
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: buoy
+    main: ./cmd/buoy
+    binary: buoy
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+dockers_v2:
+  - id: buoy
+    ids:
+      - buoy
+    dockerfile: Dockerfile.goreleaser
+    images:
+      - ghcr.io/mikelorant/buoy
+    tags:
+      - "{{ .Version }}"
+      - latest
+    platforms:
+      - linux/amd64
+      - linux/arm64
+
+homebrew_casks:
+  - name: buoy
+    repository:
+      owner: mikelorant
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    homepage: https://github.com/mikelorant/buoy
+    description: Check local Docker or Podman container images against remote registries and pull updates interactively
