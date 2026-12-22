@@ -325,6 +325,97 @@ func TestCheckOneFloatingTagDigest(t *testing.T) {
 	}
 }
 
+func TestCheckOneMultipleRepoDigests(t *testing.T) {
+	const (
+		remoteName     = "index.docker.io/library/alpine:latest"
+		platformDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		indexDigest    = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		thirdDigest    = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	)
+
+	repoDigests := []string{
+		"alpine@" + platformDigest,
+		"alpine@" + indexDigest,
+	}
+
+	t.Run("matches second digest for same repo", func(t *testing.T) {
+		fetcher := &fakeFetcher{digests: map[string]string{remoteName: indexDigest}}
+
+		got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+			Reference:   "alpine:latest",
+			RepoDigests: repoDigests,
+		})
+
+		if got.Err != nil {
+			t.Fatalf("unexpected error: %v", got.Err)
+		}
+		if got.Kind != semver.UpdateNone {
+			t.Errorf("Kind = %v, want %v", got.Kind, semver.UpdateNone)
+		}
+		if got.CurrentDigest != indexDigest {
+			t.Errorf("CurrentDigest = %q, want %q", got.CurrentDigest, indexDigest)
+		}
+		if got.RemoteDigest != indexDigest {
+			t.Errorf("RemoteDigest = %q, want %q", got.RemoteDigest, indexDigest)
+		}
+		if got.NewReference != "" {
+			t.Errorf("NewReference = %q, want empty", got.NewReference)
+		}
+	})
+
+	t.Run("reports digest update when remote matches neither digest", func(t *testing.T) {
+		fetcher := &fakeFetcher{digests: map[string]string{remoteName: thirdDigest}}
+
+		got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+			Reference:   "alpine:latest",
+			RepoDigests: repoDigests,
+		})
+
+		if got.Err != nil {
+			t.Fatalf("unexpected error: %v", got.Err)
+		}
+		if got.Kind != semver.UpdateDigest {
+			t.Errorf("Kind = %v, want %v", got.Kind, semver.UpdateDigest)
+		}
+		if got.CurrentDigest != platformDigest {
+			t.Errorf("CurrentDigest = %q, want %q", got.CurrentDigest, platformDigest)
+		}
+		if got.RemoteDigest != thirdDigest {
+			t.Errorf("RemoteDigest = %q, want %q", got.RemoteDigest, thirdDigest)
+		}
+		if got.NewReference != "alpine:latest" {
+			t.Errorf("NewReference = %q, want %q", got.NewReference, "alpine:latest")
+		}
+	})
+
+	t.Run("ignores empty digest entries", func(t *testing.T) {
+		fetcher := &fakeFetcher{digests: map[string]string{remoteName: indexDigest}}
+
+		got := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+			Reference:   "alpine:latest",
+			RepoDigests: []string{"alpine@", "alpine@" + indexDigest},
+		})
+
+		if got.Err != nil {
+			t.Fatalf("unexpected error: %v", got.Err)
+		}
+		if got.Kind != semver.UpdateNone {
+			t.Errorf("Kind = %v, want %v", got.Kind, semver.UpdateNone)
+		}
+		if got.CurrentDigest != indexDigest {
+			t.Errorf("CurrentDigest = %q, want %q", got.CurrentDigest, indexDigest)
+		}
+
+		skipped := NewChecker(fetcher).CheckOne(context.Background(), ImageInput{
+			Reference:   "alpine:latest",
+			RepoDigests: []string{"alpine@"},
+		})
+		if skipped.Kind != semver.UpdateSkipped {
+			t.Errorf("Kind = %v, want %v", skipped.Kind, semver.UpdateSkipped)
+		}
+	})
+}
+
 func TestCheckOneSemverTagWithoutNewerVersion(t *testing.T) {
 	const repo = "index.docker.io/library/redis"
 	const remoteName = repo + ":7.2.0"

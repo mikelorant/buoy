@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -128,13 +129,14 @@ func (c *Checker) check(ctx context.Context, input ImageInput, localRefs map[str
 
 	result.CurrentTag = ref.Identifier()
 	result.LatestTag = result.CurrentTag
-	result.CurrentDigest = localDigest(ref.Context(), input.RepoDigests)
-	if result.CurrentDigest == "" {
+	digests := localDigests(ref.Context(), input.RepoDigests)
+	if len(digests) == 0 {
 		// Without a local repo digest (for example locally built images),
 		// there is no remote identity to check against.
 		result.Kind = semver.UpdateSkipped
 		return
 	}
+	result.CurrentDigest = digests[0]
 
 	if _, isSemver := semver.ParseTag(result.CurrentTag); isSemver {
 		tags, err := c.fetcher.List(ctx, ref.Context())
@@ -189,12 +191,14 @@ func (c *Checker) check(ctx context.Context, input ImageInput, localRefs map[str
 	}
 	result.RemoteDigest = digest
 
-	if digest != result.CurrentDigest {
-		result.Kind = semver.UpdateDigest
-		result.NewReference = input.Reference
+	if slices.Contains(digests, digest) {
+		result.CurrentDigest = digest
+		result.Kind = semver.UpdateNone
 		return
 	}
-	result.Kind = semver.UpdateNone
+	result.Kind = semver.UpdateDigest
+	result.NewReference = input.Reference
+	return
 }
 
 // CheckAll checks inputs with up to concurrency parallel checks and returns
@@ -256,21 +260,22 @@ func normalizeRefKey(ref name.Reference) string {
 	return ref.Context().Name() + ":" + ref.Identifier()
 }
 
-// localDigest returns the "sha256:..." digest from repoDigests that belongs
-// to repo, or "" when none does.
-func localDigest(repo name.Repository, repoDigests []string) string {
+// localDigests returns all non-empty "sha256:..." digests from repoDigests
+// that belong to repo, preserving order.
+func localDigests(repo name.Repository, repoDigests []string) []string {
+	var digests []string
 	for _, repoDigest := range repoDigests {
 		repoName, digest, found := strings.Cut(repoDigest, "@")
-		if !found {
+		if !found || digest == "" {
 			continue
 		}
 		parsed, err := name.NewRepository(repoName)
 		if err != nil || parsed.Name() != repo.Name() {
 			continue
 		}
-		return digest
+		digests = append(digests, digest)
 	}
-	return ""
+	return digests
 }
 
 // replaceTag returns reference with its tag replaced by tag, preserving the

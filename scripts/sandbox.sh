@@ -28,12 +28,14 @@ seed() {
     docker.io/library/bash:latest \
     docker.io/restic/restic:latest \
     docker.io/library/caddy:latest \
-    docker.io/library/nats:latest \
-    ghcr.io/jqlang/jq:latest \
+    docker.io/library/redis:latest \
+    docker.io/library/debian:latest \
     public.ecr.aws/amazonlinux/amazonlinux:2023-minimal \
     docker.io/library/alpine:3.19 \
     docker.io/library/nats:2.10 \
-    ghcr.io/jqlang/jq:1.7 \
+    ghcr.io/jqlang/jq:1.7.1 \
+    docker.io/library/redis:7.2 \
+    docker.io/library/debian:12-slim \
     docker.io/duckdb/duckdb:2.0.0 \
     docker.io/duckdb/duckdb:1.4.5 \
     registry.k8s.io/kubectl:v1.31.0 \
@@ -44,11 +46,9 @@ seed() {
 
   for pair in \
     "ghcr.io/wait4x/wait4x:3.7.3 ghcr.io/wait4x/wait4x:latest" \
-    "docker.io/library/redis:7.2 docker.io/library/redis:latest" \
     "docker.io/library/nginx:1.25-alpine docker.io/library/nginx:alpine" \
     "ghcr.io/astral-sh/uv:0.5 ghcr.io/astral-sh/uv:latest" \
-    "docker.io/library/python:3.12-slim docker.io/library/python:3-slim" \
-    "docker.io/library/debian:12-slim docker.io/library/debian:latest"
+    "docker.io/library/python:3.12-slim docker.io/library/python:3-slim"
   do
     read -r src dst <<< "$pair"
     docker exec "$SANDBOX_CONTAINER" podman pull "$src"
