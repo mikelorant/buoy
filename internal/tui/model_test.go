@@ -2321,8 +2321,8 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 		}
 		for i, want := range wantClockFrames {
 			view := m.titleSpinner.View()
-			if !strings.Contains(view, "\x1b[36m") {
-				t.Fatalf("titleSpinner frame %d view = %q, want colorCyan (\\x1b[36m)", i, view)
+			if !strings.Contains(view, "\x1b[37m") {
+				t.Fatalf("titleSpinner frame %d view = %q, want colorWhite (\\x1b[37m)", i, view)
 			}
 			if got := stripANSI(view); got != want {
 				t.Fatalf("titleSpinner frame %d = %q, want %q", i, got, want)
@@ -2448,8 +2448,8 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 		if !strings.Contains(m.spinner.View(), "\x1b[90m") {
 			t.Errorf("m.spinner.View() = %q, want colorGray (\\x1b[90m)", m.spinner.View())
 		}
-		if !strings.Contains(m.titleSpinner.View(), "\x1b[36m") {
-			t.Errorf("m.titleSpinner.View() = %q, want colorCyan (\\x1b[36m)", m.titleSpinner.View())
+		if !strings.Contains(m.titleSpinner.View(), "\x1b[37m") {
+			t.Errorf("m.titleSpinner.View() = %q, want colorWhite (\\x1b[37m)", m.titleSpinner.View())
 		}
 		if got := stripANSI(m.spinner.View()); got != spinner.Dot.Frames[0] {
 			t.Errorf("m.spinner.View() = %q, want %q", got, spinner.Dot.Frames[0])

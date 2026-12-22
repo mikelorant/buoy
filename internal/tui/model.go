@@ -206,7 +206,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 	)
 	tsp := spinner.New(
 		spinner.WithSpinner(titleSpinnerPreset),
-		spinner.WithStyle(lipgloss.NewStyle().Foreground(colorCyan)),
+		spinner.WithStyle(lipgloss.NewStyle().Foreground(colorWhite)),
 	)
 	pb := progress.New(
 		progress.WithColors(colorCyan, colorBlue),
