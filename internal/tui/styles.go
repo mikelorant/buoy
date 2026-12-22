@@ -20,12 +20,12 @@ var (
 
 	colorCursorBg = lipgloss.Color("236")
 
-	styleStatusBlue   = lipgloss.NewStyle().Foreground(colorBlue)
-	styleStatusYellow = lipgloss.NewStyle().Foreground(colorYellow)
-	styleStatusRed    = lipgloss.NewStyle().Foreground(colorRed)
-	styleStatusGreen  = lipgloss.NewStyle().Foreground(colorGreen)
-	styleStatusGray   = lipgloss.NewStyle().Foreground(colorGray)
-	styleStatusCyan   = lipgloss.NewStyle().Foreground(colorCyan)
+	styleStatusBlue    = lipgloss.NewStyle().Foreground(colorBlue)
+	styleStatusYellow  = lipgloss.NewStyle().Foreground(colorYellow)
+	styleStatusMagenta = lipgloss.NewStyle().Foreground(colorMagenta)
+	styleStatusGreen   = lipgloss.NewStyle().Foreground(colorGreen)
+	styleStatusGray    = lipgloss.NewStyle().Foreground(colorGray)
+	styleStatusCyan    = lipgloss.NewStyle().Foreground(colorCyan)
 
 	styleRegDocker = lipgloss.NewStyle().Foreground(lipgloss.Color("#2496ED"))
 	styleRegAWS    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF9900"))

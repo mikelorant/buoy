@@ -87,7 +87,7 @@ func StatusStyle(kind semver.UpdateKind) lipgloss.Style {
 	case semver.UpdateMinor:
 		return styleStatusYellow
 	case semver.UpdateMajor:
-		return styleStatusRed
+		return styleStatusMagenta
 	case semver.UpdateNone:
 		return styleStatusGreen
 	case semver.UpdateSkipped, semver.UpdateError:

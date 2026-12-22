@@ -481,6 +481,9 @@ func TestFormatStatus(t *testing.T) {
 	if gotFG := StatusStyle(semver.UpdatePatch).GetForeground(); gotFG != colorBlue {
 		t.Errorf("StatusStyle(UpdatePatch) foreground = %v, want colorBlue (%v)", gotFG, colorBlue)
 	}
+	if gotFG := StatusStyle(semver.UpdateMajor).GetForeground(); gotFG != colorMagenta {
+		t.Errorf("StatusStyle(UpdateMajor) foreground = %v, want colorMagenta (%v)", gotFG, colorMagenta)
+	}
 
 	digestWithIcons := FormatStatus(semver.UpdateDigest, true)
 	wantDigest := styleStatusCyan.Render(glyphDigest + "New digest")
@@ -498,6 +501,24 @@ func TestFormatStatus(t *testing.T) {
 	}
 	if !strings.Contains(patchWithIcons, "\x1b[34m") {
 		t.Errorf("FormatStatus(UpdatePatch, true) = %q, want blue ANSI 34", patchWithIcons)
+	}
+
+	majorWithIcons := FormatStatus(semver.UpdateMajor, true)
+	wantMajor := styleStatusMagenta.Render(glyphUpdate + "Major")
+	if majorWithIcons != wantMajor {
+		t.Errorf("FormatStatus(UpdateMajor, true) = %q, want %q", majorWithIcons, wantMajor)
+	}
+	if !strings.Contains(majorWithIcons, "\x1b[35m") || strings.Contains(majorWithIcons, "\x1b[31m") {
+		t.Errorf("FormatStatus(UpdateMajor, true) = %q, want magenta ANSI 35 and not red ANSI 31", majorWithIcons)
+	}
+
+	majorNoIcons := FormatStatus(semver.UpdateMajor, false)
+	wantMajorNoIcons := styleStatusMagenta.Render("Major")
+	if majorNoIcons != wantMajorNoIcons {
+		t.Errorf("FormatStatus(UpdateMajor, false) = %q, want %q", majorNoIcons, wantMajorNoIcons)
+	}
+	if !strings.Contains(majorNoIcons, "\x1b[35m") || strings.Contains(majorNoIcons, "\x1b[31m") {
+		t.Errorf("FormatStatus(UpdateMajor, false) = %q, want magenta ANSI 35 and not red ANSI 31", majorNoIcons)
 	}
 }
 
@@ -1913,8 +1934,8 @@ func TestFormatCheckboxAndCompactColumnWidth(t *testing.T) {
 	if !strings.Contains(dataLines[0], "48;5;236") {
 		t.Errorf("cursor row missing background color 236 ANSI code: %q", dataLines[0])
 	}
-	if !strings.Contains(dataLines[0], "\x1b[31m") {
-		t.Errorf("cursor row STATUS column lost red foreground color ANSI code: %q", dataLines[0])
+	if !strings.Contains(dataLines[0], "\x1b[35m") {
+		t.Errorf("cursor row STATUS column lost magenta foreground color ANSI code: %q", dataLines[0])
 	}
 }
 
