@@ -1775,6 +1775,7 @@ func TestFormatImageDisplay(t *testing.T) {
 		{"icons false local", "my-local-app:dev", nil, false, "my-local-app", "my-local-app"},
 
 		{"local nil repoDigests", "my-local-app:dev", nil, true, styleRegLocal.Render(glyphRegLocal) + "my-local-app", glyphRegLocal + "my-local-app"},
+		{"local localhost prefix", "localhost/buoy:latest", []string{}, true, styleRegLocal.Render(glyphRegLocal) + "buoy", glyphRegLocal + "buoy"},
 		{"local empty repoDigests with registry prefix", "ghcr.io/org/local-dev:1.0", []string{}, true, styleRegLocal.Render(glyphRegLocal) + "ghcr.io/org/local-dev", glyphRegLocal + "ghcr.io/org/local-dev"},
 		{"local empty repoDigests with unknown remote host", "registry.k8s.io/kubectl:v1.31.0", []string{}, true, styleRegLocal.Render(glyphRegLocal) + "registry.k8s.io/kubectl", glyphRegLocal + "registry.k8s.io/kubectl"},
 

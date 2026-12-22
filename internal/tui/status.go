@@ -127,7 +127,7 @@ func FormatImageDisplay(ref string, repoDigests []string, icons bool) string {
 		return name
 	}
 	if len(repoDigests) == 0 {
-		return styleRegLocal.Render(glyphRegLocal) + name
+		return styleRegLocal.Render(glyphRegLocal) + strings.TrimPrefix(name, "localhost/")
 	}
 
 	host, rest, hasSlash := strings.Cut(name, "/")
