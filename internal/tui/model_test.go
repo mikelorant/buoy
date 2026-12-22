@@ -3174,3 +3174,268 @@ func TestViewDoesNotUseAltScreen(t *testing.T) {
 		})
 	}
 }
+
+func TestStateDoneEnablesNormalCommands(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	t.Run("help bar, selection, group toggle, and pulling remaining image after first pull", func(t *testing.T) {
+		images := []runtime.LocalImage{
+			{ID: "sha256:aaa", Reference: "alpha:1.0", Repository: "alpha", Tag: "1.0", Size: "10MB", RepoDigests: []string{"alpha@sha256:111"}},
+			{ID: "sha256:bbb", Reference: "beta:2.0", Repository: "beta", Tag: "2.0", Size: "20MB", RepoDigests: []string{"beta@sha256:222"}},
+			{ID: "sha256:aaa", Reference: "gamma:3.0", Repository: "gamma", Tag: "3.0", Size: "30MB", RepoDigests: []string{"gamma@sha256:333"}},
+		}
+		rt := &fakeRuntime{kind: runtime.KindDocker, images: images}
+		checker := &fakeChecker{
+			results: []registry.CheckResult{
+				{Reference: "alpha:1.0", CurrentTag: "1.0", LatestTag: "1.1", NewReference: "alpha:1.1", Kind: semver.UpdatePatch},
+				{Reference: "beta:2.0", CurrentTag: "2.0", LatestTag: "2.0", Kind: semver.UpdateNone},
+				{Reference: "gamma:3.0", CurrentTag: "3.0", LatestTag: "3.1", NewReference: "gamma:3.1", Kind: semver.UpdateMinor},
+			},
+		}
+
+		m := NewModel(context.Background(), Options{
+			Runtime: rt,
+			Checker: checker,
+			Icons:   false,
+			Now:     func() time.Time { return now },
+		})
+		m, _ = drainCmd(m, m.Init())
+		if m.state != stateReady {
+			t.Fatalf("state = %v, want stateReady", m.state)
+		}
+
+		// Pull only the first updatable image (alpha:1.0 at row 0).
+		next, _ := m.Update(keySpecial(tea.KeyEnter))
+		m = next.(Model)
+		if m.state != stateConfirm {
+			t.Fatalf("state = %v, want stateConfirm", m.state)
+		}
+		next, cmd := m.Update(keyRune('y'))
+		m = next.(Model)
+		m, _ = drainCmd(m, cmd)
+		if m.state != stateDone {
+			t.Fatalf("state = %v, want stateDone", m.state)
+		}
+		if m.pullStates[0].status != pullUpdated {
+			t.Fatalf("pullStates[0].status = %v, want pullUpdated", m.pullStates[0].status)
+		}
+
+		// Verify done view renders full normal help bar.
+		doneView := stripANSI(m.View().Content)
+		for _, want := range []string{
+			"[↑/↓ j/k] move",
+			"[space] toggle",
+			"[a] all",
+			"[n] none",
+			"[enter/u] pull",
+			"[d] delete",
+			"[g] group",
+			"[r] re-scan",
+			"[q] quit",
+		} {
+			if !strings.Contains(doneView, want) {
+				t.Errorf("stateDone view missing help item %q:\n%s", want, doneView)
+			}
+		}
+		if strings.Contains(doneView, "[r] re-check") {
+			t.Errorf("stateDone view unexpectedly contains old [r] re-check help text:\n%s", doneView)
+		}
+
+		// Space on already-updated row 0 must not select it and must set the banner.
+		next, _ = m.Update(keySpecial(tea.KeySpace))
+		m = next.(Model)
+		if m.selected[0] {
+			t.Fatalf("expected already-updated row 0 not to be selectable, selected=%v", m.selected)
+		}
+		if m.banner != "Selected image has already been updated." || m.bannerIsErr {
+			t.Fatalf("banner = %q (err=%v), want 'Selected image has already been updated.' (err=false)", m.banner, m.bannerIsErr)
+		}
+
+		// 'a' selects only the remaining updatable row (gamma:3.0 at row 2), then 'n' clears it.
+		next, _ = m.Update(keyRune('a'))
+		m = next.(Model)
+		if m.selected[0] || m.selected[1] || !m.selected[2] {
+			t.Fatalf("after 'a' in stateDone, selected = %v, want map[2:true]", m.selected)
+		}
+		next, _ = m.Update(keyRune('n'))
+		m = next.(Model)
+		if len(m.selected) != 0 {
+			t.Fatalf("after 'n', selected = %v, want empty", m.selected)
+		}
+
+		// 'g' toggles group-by-hash in stateDone and preserves pullStates alignment.
+		next, _ = m.Update(keyRune('g'))
+		m = next.(Model)
+		if !m.groupByHash {
+			t.Fatalf("expected groupByHash = true after 'g' in stateDone")
+		}
+		wantGrouped := []string{"alpha:1.0", "gamma:3.0", "beta:2.0"}
+		for i, wantRef := range wantGrouped {
+			if m.rows[i].Image.Reference != wantRef {
+				t.Fatalf("grouped rows[%d] = %q, want %q", i, m.rows[i].Image.Reference, wantRef)
+			}
+		}
+		if m.pullStates[0].status != pullUpdated {
+			t.Fatalf("after group toggle, pullStates[0] = %v, want pullUpdated", m.pullStates[0].status)
+		}
+		// Toggle back to natural order: alpha (0), beta (1), gamma (2).
+		next, _ = m.Update(keyRune('g'))
+		m = next.(Model)
+		if m.groupByHash {
+			t.Fatalf("expected groupByHash = false after second 'g'")
+		}
+
+		// Move to remaining updatable row (gamma:3.0 at row 2), select with space, and pull via 'u' + 'y'.
+		next, _ = m.Update(keyRune('j'))
+		m = next.(Model)
+		next, _ = m.Update(keyRune('j'))
+		m = next.(Model)
+		if m.cursor != 2 {
+			t.Fatalf("cursor = %d, want 2", m.cursor)
+		}
+		next, _ = m.Update(keySpecial(tea.KeySpace))
+		m = next.(Model)
+		if !m.selected[2] {
+			t.Fatalf("expected row 2 selected after space, got %v", m.selected)
+		}
+		next, _ = m.Update(keyRune('u'))
+		m = next.(Model)
+		if m.state != stateConfirm {
+			t.Fatalf("state = %v, want stateConfirm", m.state)
+		}
+		next, cmd = m.Update(keyRune('y'))
+		m = next.(Model)
+		m, _ = drainCmd(m, cmd)
+		if m.state != stateDone {
+			t.Fatalf("state = %v, want stateDone", m.state)
+		}
+		wantPulled := []string{"alpha:1.1", "gamma:3.1"}
+		if got := rt.PulledRefs(); !reflect.DeepEqual(got, wantPulled) {
+			t.Fatalf("PulledRefs = %v, want %v", got, wantPulled)
+		}
+		if m.pullStates[0].status != pullUpdated || m.pullStates[2].status != pullUpdated {
+			t.Fatalf("expected both rows 0 and 2 pullUpdated, got %+v", m.pullStates)
+		}
+		if m.updatableCount() != 0 {
+			t.Fatalf("updatableCount = %d, want 0", m.updatableCount())
+		}
+	})
+
+	t.Run("delete in stateDone remaps pullStates indices", func(t *testing.T) {
+		images := []runtime.LocalImage{
+			{ID: "sha256:111", Reference: "alpha:1.0", Repository: "alpha", Tag: "1.0", Size: "10MB", RepoDigests: []string{"alpha@sha256:111"}},
+			{ID: "sha256:222", Reference: "beta:2.0", Repository: "beta", Tag: "2.0", Size: "20MB", RepoDigests: []string{"beta@sha256:222"}},
+			{ID: "sha256:333", Reference: "gamma:3.0", Repository: "gamma", Tag: "3.0", Size: "30MB", RepoDigests: []string{"gamma@sha256:333"}},
+		}
+		rt := &fakeRuntime{kind: runtime.KindDocker, images: images}
+		checker := &fakeChecker{
+			results: []registry.CheckResult{
+				{Reference: "alpha:1.0", CurrentTag: "1.0", LatestTag: "1.0", Kind: semver.UpdateNone},
+				{Reference: "beta:2.0", CurrentTag: "2.0", LatestTag: "2.1", NewReference: "beta:2.1", Kind: semver.UpdatePatch},
+				{Reference: "gamma:3.0", CurrentTag: "3.0", LatestTag: "3.1", NewReference: "gamma:3.1", Kind: semver.UpdateMinor},
+			},
+		}
+
+		m := NewModel(context.Background(), Options{
+			Runtime: rt,
+			Checker: checker,
+			Now:     func() time.Time { return now },
+		})
+		m, _ = drainCmd(m, m.Init())
+
+		// Move to row 2 (gamma:3.0) and pull it to enter stateDone with pullStates[2] = pullUpdated.
+		next, _ := m.Update(keyRune('j'))
+		m = next.(Model)
+		next, _ = m.Update(keyRune('j'))
+		m = next.(Model)
+		next, _ = m.Update(keySpecial(tea.KeyEnter))
+		m = next.(Model)
+		next, cmd := m.Update(keyRune('y'))
+		m = next.(Model)
+		m, _ = drainCmd(m, cmd)
+		if m.state != stateDone || m.pullStates[2].status != pullUpdated {
+			t.Fatalf("setup failed: state=%v pullStates=%+v", m.state, m.pullStates)
+		}
+
+		// Move back to row 0 (alpha:1.0) and delete it via 'd' + 'y'.
+		next, _ = m.Update(keyRune('k'))
+		m = next.(Model)
+		next, _ = m.Update(keyRune('k'))
+		m = next.(Model)
+		if m.cursor != 0 {
+			t.Fatalf("cursor = %d, want 0", m.cursor)
+		}
+		next, _ = m.Update(keyRune('d'))
+		m = next.(Model)
+		if m.state != stateConfirmDelete {
+			t.Fatalf("state = %v, want stateConfirmDelete", m.state)
+		}
+		next, delCmd := m.Update(keyRune('y'))
+		m = next.(Model)
+		if m.state != stateDeleting {
+			t.Fatalf("state = %v, want stateDeleting", m.state)
+		}
+
+		var delMsg tea.Msg
+		if batch, ok := delCmd().(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				if sub == nil {
+					continue
+				}
+				if res, ok := sub().(deleteResultMsg); ok {
+					delMsg = res
+				}
+			}
+		}
+		if delMsg == nil {
+			t.Fatalf("expected deleteResultMsg from batch cmd")
+		}
+		next, _ = m.Update(delMsg)
+		m = next.(Model)
+
+		if len(m.rows) != 2 || m.rows[0].Image.Reference != "beta:2.0" || m.rows[1].Image.Reference != "gamma:3.0" {
+			t.Fatalf("rows after delete = %+v, want [beta:2.0 gamma:3.0]", m.rows)
+		}
+		if m.pullStates[1].status != pullUpdated {
+			t.Fatalf("expected pullStates shifted to index 1, got %+v", m.pullStates)
+		}
+		if _, exists := m.pullStates[2]; exists {
+			t.Fatalf("expected stale pullStates[2] removed after shift, got %+v", m.pullStates)
+		}
+		if !m.isRowUpdatable(0) || m.isRowUpdatable(1) {
+			t.Fatalf("updatable flags after delete = (%v, %v), want (true, false)", m.isRowUpdatable(0), m.isRowUpdatable(1))
+		}
+
+		// Delete the updated row (gamma:3.0 at index 1) and verify its pullStates entry is dropped.
+		next, _ = m.Update(keyRune('j'))
+		m = next.(Model)
+		next, _ = m.Update(keyRune('d'))
+		m = next.(Model)
+		next, delCmd2 := m.Update(keyRune('y'))
+		m = next.(Model)
+
+		var delMsg2 tea.Msg
+		if batch, ok := delCmd2().(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				if sub == nil {
+					continue
+				}
+				if res, ok := sub().(deleteResultMsg); ok {
+					delMsg2 = res
+				}
+			}
+		}
+		if delMsg2 == nil {
+			t.Fatalf("expected deleteResultMsg from second batch cmd")
+		}
+		next, _ = m.Update(delMsg2)
+		m = next.(Model)
+
+		if len(m.rows) != 1 || m.rows[0].Image.Reference != "beta:2.0" {
+			t.Fatalf("rows after second delete = %+v, want [beta:2.0]", m.rows)
+		}
+		if len(m.pullStates) != 0 {
+			t.Fatalf("expected pullStates empty after deleting updated row, got %+v", m.pullStates)
+		}
+	})
+}

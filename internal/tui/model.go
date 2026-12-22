@@ -21,6 +21,8 @@ import (
 
 const defaultConcurrency = 6
 
+const helpReadyText = "[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [enter/u] pull  [d] delete  [g] group  [r] re-scan  [q] quit"
+
 // ImageChecker checks container images for available updates.
 type ImageChecker interface {
 	CheckAll(ctx context.Context, inputs []registry.ImageInput, concurrency int, onResult func(registry.CheckResult)) []registry.CheckResult
@@ -463,6 +465,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.selected = nextSelected
+
+			nextPullStates := make(map[int]pullState, len(m.pullStates))
+			for idx, ps := range m.pullStates {
+				if idx == msg.rowIdx {
+					continue
+				}
+				if idx > msg.rowIdx {
+					nextPullStates[idx-1] = ps
+				} else {
+					nextPullStates[idx] = ps
+				}
+			}
+			m.pullStates = nextPullStates
+
 			if m.cursor >= len(m.rows) {
 				m.cursor = max(0, len(m.rows)-1)
 			}
@@ -492,7 +508,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.handleSelectionKey(key)
 		return m, nil
 
-	case stateReady:
+	case stateReady, stateDone:
 		if key == "q" {
 			return m, tea.Quit
 		}
@@ -537,14 +553,20 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.state = stateReady
 				return m, nil
 			}
-			m.pullStates = make(map[int]pullState, len(m.confirmTargets))
-			for i, idx := range m.confirmTargets {
-				if i == 0 {
-					m.pullStates[idx] = pullState{status: pullPulling}
-				} else {
-					m.pullStates[idx] = pullState{status: pullPending}
+			nextPullStates := make(map[int]pullState, len(m.pullStates)+len(m.confirmTargets))
+			for idx, ps := range m.pullStates {
+				if ps.status == pullUpdated {
+					nextPullStates[idx] = ps
 				}
 			}
+			for i, idx := range m.confirmTargets {
+				if i == 0 {
+					nextPullStates[idx] = pullState{status: pullPulling}
+				} else {
+					nextPullStates[idx] = pullState{status: pullPending}
+				}
+			}
+			m.pullStates = nextPullStates
 			m.pullPos = 0
 			m.pullEvents = nil
 			m.pullProgress = nil
@@ -580,23 +602,6 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		return m, nil
-
-	case stateDone:
-		switch key {
-		case "q":
-			return m, tea.Quit
-		case "r":
-			return m.restartScan()
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-		case "down", "j":
-			if m.cursor < len(m.rows)-1 {
-				m.cursor++
-			}
-		}
-		return m, nil
 	}
 
 	return m, nil
@@ -622,7 +627,10 @@ func (m *Model) handleSelectionKey(key string) bool {
 			if row.Checking {
 				m.banner = "Selected image is still being checked."
 				m.bannerIsErr = false
-			} else if IsUpdatable(row.Result.Kind) {
+			} else if m.pullStates[m.cursor].status == pullUpdated {
+				m.banner = "Selected image has already been updated."
+				m.bannerIsErr = false
+			} else if m.isRowUpdatable(m.cursor) {
 				if m.selected[m.cursor] {
 					delete(m.selected, m.cursor)
 				} else {
@@ -637,8 +645,8 @@ func (m *Model) handleSelectionKey(key string) bool {
 		return true
 	case "a":
 		count := 0
-		for i, row := range m.rows {
-			if !row.Checking && IsUpdatable(row.Result.Kind) {
+		for i := range m.rows {
+			if m.isRowUpdatable(i) {
 				m.selected[i] = true
 				count++
 			}
@@ -690,17 +698,21 @@ func (m Model) hasCheckingRows() bool {
 	return false
 }
 
+func (m Model) isRowUpdatable(idx int) bool {
+	return idx >= 0 && idx < len(m.rows) && !m.rows[idx].Checking && IsUpdatable(m.rows[idx].Result.Kind) && m.pullStates[idx].status != pullUpdated
+}
+
 func (m Model) resolveTargets() []int {
 	if len(m.selected) > 0 {
 		var targets []int
 		for i := range m.rows {
-			if !m.rows[i].Checking && m.selected[i] && IsUpdatable(m.rows[i].Result.Kind) {
+			if m.selected[i] && m.isRowUpdatable(i) {
 				targets = append(targets, i)
 			}
 		}
 		return targets
 	}
-	if m.cursor >= 0 && m.cursor < len(m.rows) && !m.rows[m.cursor].Checking && IsUpdatable(m.rows[m.cursor].Result.Kind) {
+	if m.isRowUpdatable(m.cursor) {
 		return []int{m.cursor}
 	}
 	return nil
@@ -708,8 +720,8 @@ func (m Model) resolveTargets() []int {
 
 func (m Model) updatableCount() int {
 	count := 0
-	for _, row := range m.rows {
-		if !row.Checking && IsUpdatable(row.Result.Kind) {
+	for i := range m.rows {
+		if m.isRowUpdatable(i) {
 			count++
 		}
 	}
@@ -989,7 +1001,7 @@ func (m Model) renderReady() string {
 	}
 
 	b.WriteString("\n\n")
-	b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [enter/u] pull  [d] delete  [g] group  [r] re-scan  [q] quit"))
+	b.WriteString(styleHelp.Render(helpReadyText))
 	return b.String()
 }
 
@@ -1072,13 +1084,15 @@ func (m Model) renderUpdatingOrDone() string {
 		b.WriteString("\n\n")
 		if m.bannerIsErr {
 			b.WriteString(styleBannerError.Render(m.banner))
-		} else {
+		} else if strings.HasPrefix(m.banner, "Updated ") || strings.HasPrefix(m.banner, "Deleted ") {
 			b.WriteString(styleBannerSuccess.Render(m.banner))
+		} else {
+			b.WriteString(styleBannerWarn.Render(m.banner))
 		}
 	}
 
 	b.WriteString("\n\n")
-	b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [r] re-check  [q] quit"))
+	b.WriteString(styleHelp.Render(helpReadyText))
 	return b.String()
 }
 
@@ -1192,7 +1206,7 @@ func (m Model) renderInteractiveTable(showCursor bool) string {
 
 	for i, row := range m.rows {
 		res := row.Result
-		updatable := !row.Checking && IsUpdatable(res.Kind)
+		updatable := m.isRowUpdatable(i)
 
 		checkCol := FormatCheckbox(updatable, m.selected[i])
 		sizeCol := FormatSize(row.Image.Size)
