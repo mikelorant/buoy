@@ -1445,7 +1445,7 @@ func (m *Model) applySortOrder() {
 	// Always establish canonical natural order first.
 	slices.SortStableFunc(items, func(a, b indexedRow) int {
 		refA, refB := rowRef(a.row), rowRef(b.row)
-		if cmp := NaturalCompare(ImageName(refA), ImageName(refB)); cmp != 0 {
+		if cmp := NaturalCompare(sortImageName(refA), sortImageName(refB)); cmp != 0 {
 			return cmp
 		}
 		if cmp := NaturalCompare(rowTag(a.row), rowTag(b.row)); cmp != 0 {

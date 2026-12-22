@@ -1615,6 +1615,77 @@ func TestGroupByHashToggle(t *testing.T) {
 	}
 }
 
+func TestGroupByHashTogglePreservesLocalhostSort(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	rt := &fakeRuntime{
+		kind: runtime.KindPodman,
+		images: []runtime.LocalImage{
+			{ID: "sha256:222", Reference: "localhost/uppy:latest", Tag: "latest", Size: "12MB"},
+			{ID: "sha256:333", Reference: "coredns:latest", Tag: "latest", Size: "45MB", RepoDigests: []string{"coredns@sha256:333"}},
+			{ID: "sha256:111", Reference: "localhost/buoy:latest", Tag: "latest", Size: "42MB"},
+			{ID: "sha256:444", Reference: "mikefarah/yq:latest", Tag: "latest", Size: "18MB", RepoDigests: []string{"mikefarah/yq@sha256:444"}},
+			{ID: "sha256:222", Reference: "alpine:latest", Tag: "latest", Size: "7.8MB", RepoDigests: []string{"alpine@sha256:222"}},
+		},
+	}
+	checker := &fakeChecker{
+		results: []registry.CheckResult{
+			{Reference: "coredns:latest", CurrentTag: "latest", LatestTag: "latest", Kind: semver.UpdateNone},
+			{Reference: "mikefarah/yq:latest", CurrentTag: "latest", LatestTag: "latest", Kind: semver.UpdateNone},
+			{Reference: "alpine:latest", CurrentTag: "latest", LatestTag: "latest", Kind: semver.UpdateNone},
+		},
+	}
+
+	m := NewModel(context.Background(), Options{Runtime: rt, Checker: checker, Icons: false, Now: func() time.Time { return now }})
+	m, _ = drainCmd(m, m.Init())
+
+	rowRefs := func(rows []Row) []string {
+		refs := make([]string, len(rows))
+		for i, r := range rows {
+			refs[i] = r.Image.Reference
+		}
+		return refs
+	}
+
+	wantNatural := []string{
+		"alpine:latest",
+		"localhost/buoy:latest",
+		"coredns:latest",
+		"mikefarah/yq:latest",
+		"localhost/uppy:latest",
+	}
+	if got := rowRefs(m.rows); !reflect.DeepEqual(got, wantNatural) {
+		t.Fatalf("initial order = %v, want %v", got, wantNatural)
+	}
+
+	// Press 'g' to group by hash: alpine and localhost/uppy share sha256:222,
+	// while remaining rows preserve stripped-localhost natural order.
+	next, _ := m.Update(keyRune('g'))
+	m = next.(Model)
+	if !m.groupByHash {
+		t.Fatalf("expected groupByHash = true")
+	}
+	wantGrouped := []string{
+		"alpine:latest",
+		"localhost/uppy:latest",
+		"localhost/buoy:latest",
+		"coredns:latest",
+		"mikefarah/yq:latest",
+	}
+	if got := rowRefs(m.rows); !reflect.DeepEqual(got, wantGrouped) {
+		t.Fatalf("grouped order = %v, want %v", got, wantGrouped)
+	}
+
+	// Press 'g' again to restore natural order with stripped localhost/ prefix.
+	next, _ = m.Update(keyRune('g'))
+	m = next.(Model)
+	if m.groupByHash {
+		t.Fatalf("expected groupByHash = false")
+	}
+	if got := rowRefs(m.rows); !reflect.DeepEqual(got, wantNatural) {
+		t.Fatalf("restored natural order = %v, want %v", got, wantNatural)
+	}
+}
+
 func TestPullProgressStreamingAndBar(t *testing.T) {
 	rt := &fakeRuntime{
 		kind: runtime.KindDocker,
