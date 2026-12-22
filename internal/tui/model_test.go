@@ -262,6 +262,96 @@ func TestNaturalCompareAndSort(t *testing.T) {
 	}
 }
 
+func TestSortStripsLocalhostPrefix(t *testing.T) {
+	unsortedRefs := []string{
+		"localhost/uppy:latest",
+		"ghcr.io/org/app10:1.0",
+		"coredns:latest",
+		"localhost/buoy:latest",
+		"localhost:5000/my-app:dev",
+		"mikefarah/yq:latest",
+		"alpine:latest",
+		"localhost/shellshot:latest",
+		"123456789012.dkr.ecr.us-east-1.amazonaws.com/svc:1.0",
+		"busybox:latest",
+		"ghcr.io/org/app2:1.0",
+		"localhost/committed:latest",
+	}
+	wantRefs := []string{
+		"123456789012.dkr.ecr.us-east-1.amazonaws.com/svc:1.0",
+		"alpine:latest",
+		"localhost/buoy:latest",
+		"busybox:latest",
+		"localhost/committed:latest",
+		"coredns:latest",
+		"ghcr.io/org/app2:1.0",
+		"ghcr.io/org/app10:1.0",
+		"localhost:5000/my-app:dev",
+		"mikefarah/yq:latest",
+		"localhost/shellshot:latest",
+		"localhost/uppy:latest",
+	}
+
+	tagForRef := func(ref string) string {
+		if _, tag, ok := strings.Cut(ref[strings.LastIndex(ref, "/")+1:], ":"); ok {
+			return tag
+		}
+		return ""
+	}
+
+	t.Run("SortImages", func(t *testing.T) {
+		images := make([]runtime.LocalImage, 0, len(unsortedRefs))
+		for _, ref := range unsortedRefs {
+			images = append(images, runtime.LocalImage{Reference: ref, Tag: tagForRef(ref)})
+		}
+		SortImages(images)
+
+		gotRefs := make([]string, len(images))
+		for i, img := range images {
+			gotRefs[i] = img.Reference
+		}
+		if !reflect.DeepEqual(gotRefs, wantRefs) {
+			t.Errorf("SortImages = %v, want %v", gotRefs, wantRefs)
+		}
+	})
+
+	t.Run("SortResults", func(t *testing.T) {
+		results := make([]registry.CheckResult, 0, len(unsortedRefs))
+		for _, ref := range unsortedRefs {
+			results = append(results, registry.CheckResult{Reference: ref, CurrentTag: tagForRef(ref)})
+		}
+		SortResults(results)
+
+		gotRefs := make([]string, len(results))
+		for i, res := range results {
+			gotRefs[i] = res.Reference
+		}
+		if !reflect.DeepEqual(gotRefs, wantRefs) {
+			t.Errorf("SortResults = %v, want %v", gotRefs, wantRefs)
+		}
+	})
+
+	t.Run("SortEntries", func(t *testing.T) {
+		entries := make([]CheckEntry, 0, len(unsortedRefs))
+		for _, ref := range unsortedRefs {
+			tag := tagForRef(ref)
+			entries = append(entries, CheckEntry{
+				Image:  runtime.LocalImage{Reference: ref, Tag: tag},
+				Result: registry.CheckResult{Reference: ref, CurrentTag: tag},
+			})
+		}
+		SortEntries(entries)
+
+		gotRefs := make([]string, len(entries))
+		for i, entry := range entries {
+			gotRefs[i] = entry.Image.Reference
+		}
+		if !reflect.DeepEqual(gotRefs, wantRefs) {
+			t.Errorf("SortEntries = %v, want %v", gotRefs, wantRefs)
+		}
+	})
+}
+
 func TestFormatSize(t *testing.T) {
 	if got := FormatSize("512MB"); got != "512MB" {
 		t.Errorf("FormatSize(512MB) = %q, want %q", got, "512MB")

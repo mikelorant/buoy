@@ -82,11 +82,15 @@ func NaturalCompare(a, b string) int {
 	return strings.Compare(a, b)
 }
 
+func sortImageName(ref string) string {
+	return strings.TrimPrefix(ImageName(ref), "localhost/")
+}
+
 // SortImages sorts images in-place in natural order by image name, tag, and
 // full reference.
 func SortImages(images []runtime.LocalImage) {
 	slices.SortStableFunc(images, func(a, b runtime.LocalImage) int {
-		if cmp := NaturalCompare(ImageName(a.Reference), ImageName(b.Reference)); cmp != 0 {
+		if cmp := NaturalCompare(sortImageName(a.Reference), sortImageName(b.Reference)); cmp != 0 {
 			return cmp
 		}
 		if cmp := NaturalCompare(a.Tag, b.Tag); cmp != 0 {
@@ -100,7 +104,7 @@ func SortImages(images []runtime.LocalImage) {
 // current tag, and full reference.
 func SortResults(results []registry.CheckResult) {
 	slices.SortStableFunc(results, func(a, b registry.CheckResult) int {
-		if cmp := NaturalCompare(ImageName(a.Reference), ImageName(b.Reference)); cmp != 0 {
+		if cmp := NaturalCompare(sortImageName(a.Reference), sortImageName(b.Reference)); cmp != 0 {
 			return cmp
 		}
 		if cmp := NaturalCompare(a.CurrentTag, b.CurrentTag); cmp != 0 {
@@ -116,7 +120,7 @@ func SortEntries(entries []CheckEntry) {
 	slices.SortStableFunc(entries, func(a, b CheckEntry) int {
 		refA := entryReference(a)
 		refB := entryReference(b)
-		if cmp := NaturalCompare(ImageName(refA), ImageName(refB)); cmp != 0 {
+		if cmp := NaturalCompare(sortImageName(refA), sortImageName(refB)); cmp != 0 {
 			return cmp
 		}
 		tagA := a.Result.CurrentTag
