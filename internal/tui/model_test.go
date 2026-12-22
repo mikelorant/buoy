@@ -27,9 +27,11 @@ type fakeRuntime struct {
 	listFn         func(ctx context.Context) ([]runtime.LocalImage, error)
 	pullFn         func(ctx context.Context, ref string) error
 	pullProgressFn func(ctx context.Context, ref string, onProgress func(runtime.PullProgress)) error
+	deleteFn       func(ctx context.Context, ref string) error
 
-	mu     sync.Mutex
-	pulled []string
+	mu      sync.Mutex
+	pulled  []string
+	deleted []string
 }
 
 func (f *fakeRuntime) Kind() runtime.RuntimeKind {
@@ -79,6 +81,24 @@ func (f *fakeRuntime) PullImageWithProgress(ctx context.Context, ref string, onP
 
 func (f *fakeRuntime) RecreateContainer(context.Context, runtime.ContainerInfo, string) error {
 	return nil
+}
+
+func (f *fakeRuntime) DeleteImage(ctx context.Context, ref string) error {
+	f.mu.Lock()
+	f.deleted = append(f.deleted, ref)
+	f.mu.Unlock()
+	if f.deleteFn != nil {
+		return f.deleteFn(ctx, ref)
+	}
+	return nil
+}
+
+func (f *fakeRuntime) DeletedRefs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.deleted))
+	copy(out, f.deleted)
+	return out
 }
 
 func (f *fakeRuntime) PulledRefs() []string {
@@ -971,7 +991,7 @@ func TestPolishSubtitleSummaryAndNoDetailPanel(t *testing.T) {
 	}
 
 	// Verify bottom help text uses white foreground (colorWhite / ANSI 37) matching the header subtitle.
-	wantHelp := styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [enter/u] pull  [g] group  [r] re-scan  [q] quit")
+	wantHelp := styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [enter/u] pull  [d] delete  [g] group  [r] re-scan  [q] quit")
 	if !strings.Contains(view, wantHelp) {
 		t.Errorf("bottom help text not rendered with white styleHelp %q:\n%s", wantHelp, view)
 	}
@@ -2741,4 +2761,119 @@ func TestAllLocalImagesTransitionImmediatelyToReady(t *testing.T) {
 	if mNilChecker.state != stateReady || mNilChecker.scanErr != nil || cmd != nil {
 		t.Fatalf("all-local with nil checker got state=%v err=%v cmd=%v, want stateReady, nil, nil", mNilChecker.state, mNilChecker.scanErr, cmd)
 	}
+}
+
+func TestDeleteImageFlow(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	images := []runtime.LocalImage{
+		{ID: "sha256:1", Reference: "alpha:1.0", Repository: "alpha", Tag: "1.0", Size: "10MB"},
+		{ID: "sha256:2", Reference: "beta:2.0", Repository: "beta", Tag: "2.0", Size: "20MB"},
+	}
+
+	t.Run("confirm and delete removes row and shifts selection", func(t *testing.T) {
+		rt := &fakeRuntime{kind: runtime.KindDocker, images: images}
+		m := NewModel(context.Background(), Options{
+			Runtime: rt,
+			Checker: &fakeChecker{},
+			Now:     func() time.Time { return now },
+		})
+		m.state = stateReady
+		m.rows = []Row{
+			{Image: images[0], Result: registry.CheckResult{Reference: "alpha:1.0", Kind: semver.UpdateNone}},
+			{Image: images[1], Result: registry.CheckResult{Reference: "beta:2.0", Kind: semver.UpdatePatch, NewReference: "beta:2.1"}},
+		}
+		m.selected[1] = true
+		m.cursor = 0
+
+		// Press 'd' to open delete confirmation.
+		next, _ := m.Update(keyRune('d'))
+		m = next.(Model)
+		if m.state != stateConfirmDelete {
+			t.Fatalf("state = %v, want stateConfirmDelete", m.state)
+		}
+		confirmView := stripANSI(m.View().Content)
+		if !strings.Contains(confirmView, "Confirm image deletion") || !strings.Contains(confirmView, "alpha:1.0 (10MB)") {
+			t.Fatalf("unexpected confirm delete view:\n%s", confirmView)
+		}
+
+		// Cancel with 'n' returns to stateReady without deleting.
+		next, _ = m.Update(keyRune('n'))
+		m = next.(Model)
+		if m.state != stateReady || len(rt.DeletedRefs()) != 0 {
+			t.Fatalf("after cancel: state=%v deleted=%v, want stateReady and []", m.state, rt.DeletedRefs())
+		}
+
+		// Open confirm again and accept with 'y'.
+		next, _ = m.Update(keyRune('d'))
+		m = next.(Model)
+		next, cmd := m.Update(keyRune('y'))
+		m = next.(Model)
+		if m.state != stateDeleting || cmd == nil {
+			t.Fatalf("after confirm: state=%v cmd=%v, want stateDeleting and non-nil cmd", m.state, cmd)
+		}
+		deletingView := stripANSI(m.View().Content)
+		if !strings.Contains(deletingView, "Deleting alpha:1.0...") {
+			t.Fatalf("unexpected deleting view:\n%s", deletingView)
+		}
+
+		// Execute batch commands and deliver deleteResultMsg.
+		var delMsg tea.Msg
+		if batch, ok := cmd().(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				if sub == nil {
+					continue
+				}
+				if res, ok := sub().(deleteResultMsg); ok {
+					delMsg = res
+				}
+			}
+		}
+		if delMsg == nil {
+			t.Fatalf("expected deleteResultMsg from batch cmd")
+		}
+		next, _ = m.Update(delMsg)
+		m = next.(Model)
+
+		if m.state != stateReady {
+			t.Fatalf("after delete: state = %v, want stateReady", m.state)
+		}
+		if got := rt.DeletedRefs(); len(got) != 1 || got[0] != "alpha:1.0" {
+			t.Fatalf("DeletedRefs = %v, want [alpha:1.0]", got)
+		}
+		if len(m.rows) != 1 || m.rows[0].Image.Reference != "beta:2.0" {
+			t.Fatalf("rows after delete = %+v, want [beta:2.0]", m.rows)
+		}
+		if !m.selected[0] || m.selected[1] {
+			t.Fatalf("selected after delete = %v, want map[0:true]", m.selected)
+		}
+		if m.banner != "Deleted alpha:1.0." || m.bannerIsErr {
+			t.Fatalf("banner = %q (err=%v), want 'Deleted alpha:1.0.' (err=false)", m.banner, m.bannerIsErr)
+		}
+	})
+
+	t.Run("delete error keeps row and shows error banner", func(t *testing.T) {
+		rt := &fakeRuntime{
+			kind:   runtime.KindDocker,
+			images: images[:1],
+			deleteFn: func(context.Context, string) error {
+				return errors.New("image is being used by running container")
+			},
+		}
+		m := NewModel(context.Background(), Options{
+			Runtime: rt,
+			Checker: &fakeChecker{},
+			Now:     func() time.Time { return now },
+		})
+		m.state = stateReady
+		m.rows = []Row{{Image: images[0], Result: registry.CheckResult{Reference: "alpha:1.0", Kind: semver.UpdateNone}}}
+
+		next, _ := m.Update(deleteResultMsg{rowIdx: 0, ref: "alpha:1.0", err: errors.New("in use")})
+		m = next.(Model)
+		if m.state != stateReady || len(m.rows) != 1 {
+			t.Fatalf("state=%v len(rows)=%d, want stateReady and 1", m.state, len(m.rows))
+		}
+		if !m.bannerIsErr || !strings.Contains(m.banner, "Failed to delete alpha:1.0: in use") {
+			t.Fatalf("banner = %q (err=%v), want failure banner", m.banner, m.bannerIsErr)
+		}
+	})
 }

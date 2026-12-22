@@ -35,6 +35,7 @@ func (s *stubRuntime) PullImage(context.Context, string) error { return nil }
 func (s *stubRuntime) PullImageWithProgress(ctx context.Context, ref string, _ func(runtime.PullProgress)) error {
 	return s.PullImage(ctx, ref)
 }
+func (s *stubRuntime) DeleteImage(context.Context, string) error { return nil }
 func (s *stubRuntime) RecreateContainer(context.Context, runtime.ContainerInfo, string) error {
 	return nil
 }

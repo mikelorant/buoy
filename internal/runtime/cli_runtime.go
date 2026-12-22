@@ -450,6 +450,15 @@ func (r *cliRuntime) PullImage(ctx context.Context, ref string) error {
 	return r.PullImageWithProgress(ctx, ref, nil)
 }
 
+// DeleteImage removes ref from the local runtime.
+func (r *cliRuntime) DeleteImage(ctx context.Context, ref string) error {
+	if strings.TrimSpace(ref) == "" {
+		return fmt.Errorf("empty image reference")
+	}
+	_, err := r.run(ctx, "rmi", ref)
+	return err
+}
+
 // PullImageWithProgress pulls ref from its registry and invokes onProgress as
 // layers are downloaded and extracted. When onProgress is nil, it runs a plain
 // `<bin> pull <ref>`.

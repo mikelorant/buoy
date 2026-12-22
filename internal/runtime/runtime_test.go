@@ -516,6 +516,25 @@ func TestPullImage(t *testing.T) {
 	}
 }
 
+func TestDeleteImage(t *testing.T) {
+	rt, runner := newTestRuntime(KindDocker, map[string]fakeResponse{"docker rmi nextcloud:26": {}})
+	if err := rt.DeleteImage(context.Background(), "nextcloud:26"); err != nil {
+		t.Fatalf("DeleteImage() error: %v", err)
+	}
+	if len(runner.calls) != 1 || runner.calls[0] != "docker rmi nextcloud:26" {
+		t.Errorf("calls = %v", runner.calls)
+	}
+
+	rt, _ = newTestRuntime(KindDocker, map[string]fakeResponse{"docker rmi busy:1": {err: errors.New("image is being used by running container")}})
+	if err := rt.DeleteImage(context.Background(), "busy:1"); err == nil || !strings.Contains(err.Error(), "running container") {
+		t.Errorf("DeleteImage() error = %v, want running container error", err)
+	}
+
+	if err := rt.DeleteImage(context.Background(), "   "); err == nil {
+		t.Errorf("DeleteImage(empty) expected error, got nil")
+	}
+}
+
 const inspectJSON = `[{
  "Id": "0123456789abcdef0123456789abcdef",
  "Name": "/nextcloud",

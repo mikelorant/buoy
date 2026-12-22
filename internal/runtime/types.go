@@ -84,6 +84,7 @@ type Runtime interface {
 	ContainersForImage(ctx context.Context, img LocalImage) ([]ContainerInfo, error)
 	PullImage(ctx context.Context, ref string) error
 	PullImageWithProgress(ctx context.Context, ref string, onProgress func(PullProgress)) error
+	DeleteImage(ctx context.Context, ref string) error
 	RecreateContainer(ctx context.Context, c ContainerInfo, newImageRef string) error
 }
 

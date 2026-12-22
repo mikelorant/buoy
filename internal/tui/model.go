@@ -46,6 +46,8 @@ const (
 	stateConfirm
 	stateUpdating
 	stateDone
+	stateConfirmDelete
+	stateDeleting
 )
 
 type pullStatus int
@@ -120,6 +122,12 @@ type (
 		rowIdx int
 		err    error
 	}
+
+	deleteResultMsg struct {
+		rowIdx int
+		ref    string
+		err    error
+	}
 )
 
 // Model implements tea.Model for the buoy interactive TUI.
@@ -147,6 +155,7 @@ type Model struct {
 	groupByHash bool
 
 	confirmTargets []int
+	deleteTarget   int
 	pullStates     map[int]pullState
 	pullPos        int
 	pullBar        progress.Model
@@ -224,6 +233,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 		titleSpinner: tsp,
 		pullBar:      pb,
 		selected:     make(map[int]bool),
+		deleteTarget: -1,
 		pullStates:   make(map[int]pullState),
 	}
 }
@@ -252,7 +262,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinner.TickMsg:
-		if m.state == stateScanning || m.state == stateUpdating {
+		if m.state == stateScanning || m.state == stateUpdating || m.state == stateDeleting {
 			var cmd1, cmd2 tea.Cmd
 			m.spinner, cmd1 = m.spinner.Update(msg)
 			m.titleSpinner, cmd2 = m.titleSpinner.Update(msg)
@@ -431,6 +441,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case deleteResultMsg:
+		m.deleteTarget = -1
+		m.state = stateReady
+		if msg.err != nil {
+			m.banner = fmt.Sprintf("Failed to delete %s: %v", msg.ref, msg.err)
+			m.bannerIsErr = true
+			return m, nil
+		}
+		if msg.rowIdx >= 0 && msg.rowIdx < len(m.rows) {
+			m.rows = append(m.rows[:msg.rowIdx], m.rows[msg.rowIdx+1:]...)
+			nextSelected := make(map[int]bool, len(m.selected))
+			for idx, on := range m.selected {
+				if !on || idx == msg.rowIdx {
+					continue
+				}
+				if idx > msg.rowIdx {
+					nextSelected[idx-1] = true
+				} else {
+					nextSelected[idx] = true
+				}
+			}
+			m.selected = nextSelected
+			if m.cursor >= len(m.rows) {
+				m.cursor = max(0, len(m.rows)-1)
+			}
+		}
+		m.banner = fmt.Sprintf("Deleted %s.", msg.ref)
+		m.bannerIsErr = false
+		return m, nil
+
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
@@ -477,6 +517,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "g":
 			m.toggleGroupByHash()
 			return m, nil
+		case "d":
+			if len(m.rows) == 0 || m.cursor < 0 || m.cursor >= len(m.rows) {
+				return m, nil
+			}
+			m.deleteTarget = m.cursor
+			m.banner = ""
+			m.bannerIsErr = false
+			m.state = stateConfirmDelete
 		case "r":
 			return m.restartScan()
 		}
@@ -511,8 +559,26 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case stateUpdating:
-		// Ignore quit/navigation while pulling unless ctrl+c (handled above).
+	case stateUpdating, stateDeleting:
+		// Ignore quit/navigation while pulling or deleting unless ctrl+c (handled above).
+		return m, nil
+
+	case stateConfirmDelete:
+		switch key {
+		case "y", "Y", "enter":
+			if m.deleteTarget < 0 || m.deleteTarget >= len(m.rows) {
+				m.deleteTarget = -1
+				m.state = stateReady
+				return m, nil
+			}
+			m.state = stateDeleting
+			return m, tea.Batch(m.spinner.Tick, m.deleteImageCmd(m.deleteTarget))
+		case "n", "N", "esc":
+			m.deleteTarget = -1
+			m.state = stateReady
+		case "q":
+			return m, tea.Quit
+		}
 		return m, nil
 
 	case stateDone:
@@ -604,6 +670,7 @@ func (m Model) restartScan() (Model, tea.Cmd) {
 	m.cursor = 0
 	m.selected = make(map[int]bool)
 	m.confirmTargets = nil
+	m.deleteTarget = -1
 	m.pullStates = make(map[int]pullState)
 	m.pullPos = 0
 	m.pullEvents = nil
@@ -730,6 +797,20 @@ func waitForScanEventCmd(ch <-chan tea.Msg) tea.Cmd {
 	}
 }
 
+func (m Model) deleteImageCmd(rowIdx int) tea.Cmd {
+	rt := m.runtime
+	ctx := m.ctx
+	ref := m.rows[rowIdx].Image.Reference
+
+	return func() tea.Msg {
+		if rt == nil {
+			return deleteResultMsg{rowIdx: rowIdx, ref: ref, err: fmt.Errorf("no container runtime configured")}
+		}
+		err := rt.DeleteImage(ctx, ref)
+		return deleteResultMsg{rowIdx: rowIdx, ref: ref, err: err}
+	}
+}
+
 func (m Model) pullNextCmd(pos int) tea.Cmd {
 	idx := m.confirmTargets[pos]
 	newRef := m.rows[idx].Result.NewReference
@@ -799,6 +880,10 @@ func (m Model) View() tea.View {
 			b.WriteString(m.renderReady())
 		case stateConfirm:
 			b.WriteString(m.renderConfirm())
+		case stateConfirmDelete:
+			b.WriteString(m.renderConfirmDelete())
+		case stateDeleting:
+			b.WriteString(m.renderDeleting())
 		case stateUpdating, stateDone:
 			b.WriteString(m.renderUpdatingOrDone())
 		}
@@ -877,6 +962,16 @@ func (m Model) renderReady() string {
 
 	if len(m.rows) == 0 {
 		b.WriteString(styleSubtitle.Render("No tagged local images found."))
+		if m.banner != "" {
+			b.WriteString("\n\n")
+			if m.bannerIsErr {
+				b.WriteString(styleBannerError.Render(m.banner))
+			} else if strings.HasPrefix(m.banner, "Deleted ") {
+				b.WriteString(styleBannerSuccess.Render(m.banner))
+			} else {
+				b.WriteString(styleBannerWarn.Render(m.banner))
+			}
+		}
 		b.WriteString("\n\n")
 		b.WriteString(styleHelp.Render("[r] re-scan  [q] quit"))
 		return b.String()
@@ -888,13 +983,15 @@ func (m Model) renderReady() string {
 		b.WriteString("\n\n")
 		if m.bannerIsErr {
 			b.WriteString(styleBannerError.Render(m.banner))
+		} else if strings.HasPrefix(m.banner, "Deleted ") {
+			b.WriteString(styleBannerSuccess.Render(m.banner))
 		} else {
 			b.WriteString(styleBannerWarn.Render(m.banner))
 		}
 	}
 
 	b.WriteString("\n\n")
-	b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [enter/u] pull  [g] group  [r] re-scan  [q] quit"))
+	b.WriteString(styleHelp.Render("[↑/↓ j/k] move  [space] toggle  [a] all  [n] none  [enter/u] pull  [d] delete  [g] group  [r] re-scan  [q] quit"))
 	return b.String()
 }
 
@@ -921,6 +1018,44 @@ func (m Model) renderConfirm() string {
 	out.WriteString("\n\n")
 	out.WriteString(styleHelp.Render("[y/enter] confirm pull  [n/esc] cancel  [q] quit"))
 	return out.String()
+}
+
+func (m Model) renderConfirmDelete() string {
+	var b strings.Builder
+	b.WriteString(styleHeader.Render("Confirm image deletion"))
+	b.WriteString("\n\n")
+
+	if m.deleteTarget >= 0 && m.deleteTarget < len(m.rows) {
+		img := m.rows[m.deleteTarget].Image
+		if img.Size != "" {
+			b.WriteString(fmt.Sprintf("  • %s (%s)\n", img.Reference, img.Size))
+		} else {
+			b.WriteString(fmt.Sprintf("  • %s\n", img.Reference))
+		}
+		b.WriteString("\n")
+		b.WriteString(styleBannerWarn.Render(fmt.Sprintf("Delete %s? [y/enter]", img.Reference)))
+	}
+
+	var out strings.Builder
+	out.WriteString(styleConfirmBox.Render(b.String()))
+	out.WriteString("\n\n")
+	out.WriteString(styleHelp.Render("[y/enter] confirm delete  [n/esc] cancel  [q] quit"))
+	return out.String()
+}
+
+func (m Model) renderDeleting() string {
+	var b strings.Builder
+	b.WriteString(m.renderInteractiveTable(true))
+
+	ref := "image"
+	if m.deleteTarget >= 0 && m.deleteTarget < len(m.rows) && m.rows[m.deleteTarget].Image.Reference != "" {
+		ref = m.rows[m.deleteTarget].Image.Reference
+	}
+	b.WriteString("\n\n")
+	b.WriteString(styleBannerInfo.Render(fmt.Sprintf("%s Deleting %s...", m.spinner.View(), ref)))
+	b.WriteString("\n\n")
+	b.WriteString(styleHelp.Render("[ctrl+c] abort"))
+	return b.String()
 }
 
 func (m Model) renderUpdatingOrDone() string {
