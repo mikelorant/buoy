@@ -41,6 +41,7 @@ seed() {
     docker.io/duckdb/duckdb:1.4.5 \
     registry.k8s.io/kubectl:v1.31.0 \
     docker.io/coredns/coredns:1.15.0 \
+    docker.io/ngrok/ngrok:3-alpine \
     docker.io/curlimages/curl:8.6.0
   do
     docker exec "$SANDBOX_CONTAINER" podman pull "$ref"
