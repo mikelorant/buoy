@@ -24,31 +24,31 @@ up() {
 
 seed() {
   for ref in \
-    alpine:latest \
-    bash:latest \
-    restic/restic:latest \
-    caddy:latest \
-    nats:latest \
+    docker.io/library/alpine:latest \
+    docker.io/library/bash:latest \
+    docker.io/restic/restic:latest \
+    docker.io/library/caddy:latest \
+    docker.io/library/nats:latest \
     ghcr.io/jqlang/jq:latest \
     public.ecr.aws/amazonlinux/amazonlinux:2023-minimal \
-    alpine:3.19 \
-    nats:2.10 \
+    docker.io/library/alpine:3.19 \
+    docker.io/library/nats:2.10 \
     ghcr.io/jqlang/jq:1.7 \
-    duckdb/duckdb:2.0.0 \
-    duckdb/duckdb:1.4.5 \
+    docker.io/duckdb/duckdb:2.0.0 \
+    docker.io/duckdb/duckdb:1.4.5 \
     registry.k8s.io/kubectl:v1.31.0 \
-    curlimages/curl:8.6.0
+    docker.io/curlimages/curl:8.6.0
   do
     docker exec "$SANDBOX_CONTAINER" podman pull "$ref"
   done
 
   for pair in \
     "ghcr.io/wait4x/wait4x:3.7.3 ghcr.io/wait4x/wait4x:latest" \
-    "redis:7.2 redis:latest" \
-    "nginx:1.25-alpine nginx:alpine" \
+    "docker.io/library/redis:7.2 docker.io/library/redis:latest" \
+    "docker.io/library/nginx:1.25-alpine docker.io/library/nginx:alpine" \
     "ghcr.io/astral-sh/uv:0.5 ghcr.io/astral-sh/uv:latest" \
-    "python:3.12-slim python:3-slim" \
-    "debian:12-slim debian:latest"
+    "docker.io/library/python:3.12-slim docker.io/library/python:3-slim" \
+    "docker.io/library/debian:12-slim docker.io/library/debian:latest"
   do
     read -r src dst <<< "$pair"
     docker exec "$SANDBOX_CONTAINER" podman pull "$src"
@@ -56,8 +56,8 @@ seed() {
   done
 
   for pair in \
-    "busybox:1.36 busybox:latest" \
-    "mikefarah/yq:4.44.1 mikefarah/yq:latest"
+    "docker.io/library/busybox:1.36 docker.io/library/busybox:latest" \
+    "docker.io/mikefarah/yq:4.44.1 docker.io/mikefarah/yq:latest"
   do
     read -r src dst <<< "$pair"
     docker exec "$SANDBOX_CONTAINER" podman pull "$src"
