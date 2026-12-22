@@ -2271,7 +2271,7 @@ func TestCursorRowBackgroundPreservedAcrossStyledCells(t *testing.T) {
 func TestSpinnersIconsAndFallback(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 
-	t.Run("icons enabled uses pulsing dot and rotating clock", func(t *testing.T) {
+	t.Run("icons enabled uses ping-pong slice and rotating clock", func(t *testing.T) {
 		m := NewModel(context.Background(), Options{
 			Runtime: &fakeRuntime{kind: runtime.KindDocker},
 			Checker: &fakeChecker{},
@@ -2279,7 +2279,12 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 			Now:     func() time.Time { return now },
 		})
 
-		wantDotFrames := []string{"\ueb8a", "\U000f09de", "\uea71", "\uf111", "\uea71", "\U000f09de"}
+		wantSliceFrames := []string{
+			"\U000f0a9e", "\U000f0a9f", "\U000f0aa0", "\U000f0aa1",
+			"\U000f0aa2", "\U000f0aa3", "\U000f0aa4", "\U000f0aa5",
+			"\U000f0aa4", "\U000f0aa3", "\U000f0aa2", "\U000f0aa1",
+			"\U000f0aa0", "\U000f0a9f",
+		}
 		for _, kind := range []semver.UpdateKind{semver.UpdateNone, semver.UpdatePatch, semver.UpdateDigest} {
 			g := StatusGlyph(kind, true)
 			if lw, aw := lipgloss.Width(g), ansi.StringWidth(g); lw != 2 || aw != 2 {
@@ -2287,7 +2292,7 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 			}
 		}
 
-		for i, want := range wantDotFrames {
+		for i, want := range wantSliceFrames {
 			view := m.spinner.View()
 			if !strings.Contains(view, "\x1b[90m") {
 				t.Fatalf("spinner frame %d view = %q, want colorGray (\\x1b[90m)", i, view)
@@ -2305,8 +2310,8 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 			next, _ := m.Update(m.spinner.Tick())
 			m = next.(Model)
 		}
-		if got := stripANSI(m.spinner.View()); got != wantDotFrames[0] {
-			t.Fatalf("spinner wrapped frame = %q, want %q", got, wantDotFrames[0])
+		if got := stripANSI(m.spinner.View()); got != wantSliceFrames[0] {
+			t.Fatalf("spinner wrapped frame = %q, want %q", got, wantSliceFrames[0])
 		}
 
 		wantClockFrames := []string{
@@ -2332,13 +2337,13 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 			t.Fatalf("titleSpinner wrapped frame = %q, want %q", got, wantClockFrames[0])
 		}
 
-		// During stateScanning with 0 rows, body uses pulsing dot spinner.
+		// During stateScanning with 0 rows, body uses ping-pong slice spinner.
 		emptyScanPlain := stripANSI(m.View().Content)
-		if !strings.Contains(emptyScanPlain, wantDotFrames[0]+" Checking local images... (0/0)") {
-			t.Errorf("empty scanning view missing pulsing dot spinner:\n%s", emptyScanPlain)
+		if !strings.Contains(emptyScanPlain, wantSliceFrames[0]+" Checking local images... (0/0)") {
+			t.Errorf("empty scanning view missing ping-pong slice spinner:\n%s", emptyScanPlain)
 		}
 
-		// Populate rows in stateScanning: title line uses rotating clock, Checking row uses pulsing dot
+		// Populate rows in stateScanning: title line uses rotating clock, Checking row uses ping-pong slice
 		// and aligns with Up to date / Patch / New digest status labels across all animation frames.
 		next, _ := m.Update(scanImagesMsg{
 			images: []runtime.LocalImage{
@@ -2368,9 +2373,9 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 		}
 
 		var wantStatusCellWidth int
-		for frameIdx, wantDot := range wantDotFrames {
-			if got := stripANSI(m.spinner.View()); got != wantDot {
-				t.Fatalf("frame %d spinner = %q, want %q", frameIdx, got, wantDot)
+		for frameIdx, wantSlice := range wantSliceFrames {
+			if got := stripANSI(m.spinner.View()); got != wantSlice {
+				t.Fatalf("frame %d spinner = %q, want %q", frameIdx, got, wantSlice)
 			}
 
 			scanPlain := stripANSI(m.View().Content)
@@ -2378,8 +2383,8 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 			if !strings.HasSuffix(titleLine, wantClock+" 3/4") {
 				t.Errorf("frame %d scanning title line = %q, want suffix %q", frameIdx, titleLine, wantClock+" 3/4")
 			}
-			if strings.Contains(titleLine, wantDot) {
-				t.Errorf("frame %d scanning title line %q unexpectedly contains pulsing dot glyph %q", frameIdx, titleLine, wantDot)
+			if strings.Contains(titleLine, wantSlice) {
+				t.Errorf("frame %d scanning title line %q unexpectedly contains ping-pong slice glyph %q", frameIdx, titleLine, wantSlice)
 			}
 
 			_, dataRows := tableHeaderAndDataRows(scanPlain)
@@ -2388,8 +2393,8 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 			}
 
 			statusCell := dataRows[3][6]
-			if !strings.Contains(statusCell, wantDot+" Checking") {
-				t.Errorf("frame %d Checking status cell = %q, want %q", frameIdx, statusCell, wantDot+" Checking")
+			if !strings.Contains(statusCell, wantSlice+" Checking") {
+				t.Errorf("frame %d Checking status cell = %q, want %q", frameIdx, statusCell, wantSlice+" Checking")
 			}
 			if strings.Contains(statusCell, wantClock) {
 				t.Errorf("frame %d Checking status cell %q unexpectedly contains clock glyph %q", frameIdx, statusCell, wantClock)
@@ -2420,6 +2425,9 @@ func TestSpinnersIconsAndFallback(t *testing.T) {
 
 			next, _ = m.Update(m.spinner.Tick())
 			m = next.(Model)
+		}
+		if got := stripANSI(m.spinner.View()); got != wantSliceFrames[0] {
+			t.Fatalf("table loop wrapped frame = %q, want %q", got, wantSliceFrames[0])
 		}
 	})
 

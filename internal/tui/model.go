@@ -162,9 +162,14 @@ type Model struct {
 }
 
 var (
-	pulsingDotSpinner = spinner.Spinner{
-		Frames: []string{"\ueb8a", "\U000f09de", "\uea71", "\uf111", "\uea71", "\U000f09de"},
-		FPS:    120 * time.Millisecond,
+	pingPongSliceSpinner = spinner.Spinner{
+		Frames: []string{
+			"\U000f0a9e", "\U000f0a9f", "\U000f0aa0", "\U000f0aa1",
+			"\U000f0aa2", "\U000f0aa3", "\U000f0aa4", "\U000f0aa5",
+			"\U000f0aa4", "\U000f0aa3", "\U000f0aa2", "\U000f0aa1",
+			"\U000f0aa0", "\U000f0a9f",
+		},
+		FPS: 120 * time.Millisecond,
 	}
 	rotatingClockSpinner = spinner.Spinner{
 		Frames: []string{
@@ -192,7 +197,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 	rowSpinnerPreset := spinner.Dot
 	titleSpinnerPreset := spinner.Dot
 	if opts.Icons {
-		rowSpinnerPreset = pulsingDotSpinner
+		rowSpinnerPreset = pingPongSliceSpinner
 		titleSpinnerPreset = rotatingClockSpinner
 	}
 	sp := spinner.New(
