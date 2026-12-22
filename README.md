@@ -1,6 +1,6 @@
 # buoy
 
-<p align="center"><img src="assets/logo.svg" alt="buoy logo" width="180" /></p>
+<img src="assets/logo.svg" alt="buoy logo" width="180" />
 
 Check local Docker or Podman container images against remote registries and pull updates interactively.
 
