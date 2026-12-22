@@ -1,0 +1,27 @@
+services:
+  podman:
+    container_name: buoy-podman
+    image: quay.io/podman/stable
+    privileged: true
+    environment:
+      - STORAGE_DRIVER=vfs
+    ports:
+      - "127.0.0.1:8888:8888"
+    command: ["podman", "system", "service", "--time=0", "tcp:0.0.0.0:8888"]
+    healthcheck:
+      test: ["CMD", "podman", "info"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+      start_period: 2s
+
+  buoy:
+    profiles: ["app"]
+    build: .
+    image: buoy:latest
+    environment:
+      - CONTAINER_HOST=tcp://podman:8888
+    depends_on:
+      podman:
+        condition: service_healthy
+    command: ["--runtime", "podman"]
